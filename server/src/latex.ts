@@ -1,8 +1,13 @@
-// Runs pdflatex on untrusted input. The process is given a fixed argument
-// list (no shell), shell escape is disabled, and it is killed on timeout.
-//
-// This is NOT a full sandbox: TeX can still read files the server user can
-// read. Before exposing the server publicly, run compiles inside a container.
+// Runs pdflatex on untrusted input. A document is a program, so it is run
+// with as little power as possible:
+//   - a fixed argument list (no shell), with shell escape disabled
+//   - a time limit, after which the process is killed
+//   - only an allowlisted set of environment variables, so server secrets
+//     such as API keys never reach TeX
+//   - with TeX Live, openin_any/openout_any = p ("paranoid"): TeX may not
+//     read or write files outside the project folder, e.g. other people's
+//     documents. MiKTeX ignores these settings, so a MiKTeX server is only
+//     safe for local development; the server warns about this at startup.
 import { spawn } from 'node:child_process'
 import { copyFile, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
@@ -35,6 +40,48 @@ export interface CompileResult {
 export interface LatexEngine {
   command: string
   extraArgs: string[]
+  /** Which TeX distribution this is; only TeX Live honours openin_any. */
+  distribution: 'texlive' | 'miktex'
+}
+
+/**
+ * The only environment variables passed on to TeX: what it needs to find its
+ * own files and a temporary folder on Linux and Windows. Everything else,
+ * including any secrets the server holds, is left out.
+ */
+const PASSED_ENV = [
+  'PATH',
+  'PATHEXT',
+  'HOME',
+  'TMPDIR',
+  'LANG',
+  'LC_ALL',
+  'TEXMFHOME',
+  'TEXMFVAR',
+  'TEXMFCONFIG',
+  // Windows, needed by MiKTeX
+  'SystemRoot',
+  'SystemDrive',
+  'windir',
+  'TEMP',
+  'TMP',
+  'USERPROFILE',
+  'APPDATA',
+  'LOCALAPPDATA',
+  'ProgramData',
+]
+
+/** The environment pdflatex runs with. Exported for testing. */
+export function latexEnvironment(source: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {}
+  for (const name of PASSED_ENV) {
+    if (source[name] !== undefined) env[name] = source[name]
+  }
+  // TeX Live (kpathsea) reads these as settings. "p" forbids reading or
+  // writing hidden files, files in parent folders, and absolute paths.
+  env.openin_any = 'p'
+  env.openout_any = 'p'
+  return env
 }
 
 export interface CompileOptions {
@@ -52,7 +99,12 @@ interface RunResult {
 
 function run(command: string, args: string[], cwd: string | undefined, timeoutMs: number): Promise<RunResult> {
   return new Promise((resolve) => {
-    const child = spawn(command, args, { cwd, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
+    const child = spawn(command, args, {
+      cwd,
+      env: latexEnvironment(),
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
     const chunks: Buffer[] = []
     let bytes = 0
     let timedOut = false
@@ -82,10 +134,11 @@ function run(command: string, args: string[], cwd: string | undefined, timeoutMs
 export async function detectLatex(command = 'pdflatex'): Promise<LatexEngine | null> {
   const result = await run(command, ['--version'], undefined, 15_000)
   if (result.code !== 0) return null
+  const miktex = /MiKTeX/i.test(result.output)
   // MiKTeX can try to download missing packages mid-compile, which would
   // stall a server; make a missing package an ordinary error instead.
-  const extraArgs = /MiKTeX/i.test(result.output) ? ['-disable-installer'] : []
-  return { command, extraArgs }
+  const extraArgs = miktex ? ['-disable-installer'] : []
+  return { command, extraArgs, distribution: miktex ? 'miktex' : 'texlive' }
 }
 
 export function parseErrors(log: string): LatexError[] {

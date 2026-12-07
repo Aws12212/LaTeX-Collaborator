@@ -17,5 +17,32 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       # No TeX on the runner, so the tests that need pdflatex skip themselves.
+      # The docker job below runs them against real TeX Live.
       - run: npm test
       - run: npm run build
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run the tests inside the image, with real TeX Live
+        run: docker build --target test .
+      - name: Build the image that gets deployed
+        run: docker build --tag collab-tex .
+      - name: Start it and check it works
+        run: |
+          docker run --detach --name app --publish 8080:8080 collab-tex
+          for attempt in $(seq 1 30); do
+            curl --silent --fail http://localhost:8080/api/health && break
+            sleep 1
+          done
+          echo
+          # The server is up and found pdflatex.
+          curl --silent --fail http://localhost:8080/api/health | grep '"latex":true'
+          # The web app is served.
+          curl --silent --fail http://localhost:8080/ | grep '<div id="root">'
+          # The server is not running as root.
+          docker top app | grep 'server/src/index.ts' | grep --invert-match '^root'
+      - name: Show the server's output if something failed
+        if: failure()
+        run: docker logs app

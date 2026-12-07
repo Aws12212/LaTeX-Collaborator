@@ -1,0 +1,10 @@
+# Files never sent to the image builder: installed packages are reinstalled
+# inside the image, and local data and tools stay on this machine.
+node_modules
+**/node_modules
+**/dist
+data
+.tools
+.claude
+.git
+*.log

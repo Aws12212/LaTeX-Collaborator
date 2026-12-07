@@ -105,6 +105,12 @@ function sendJson(res: ServerResponse, status: number, body: unknown): void {
 
 export async function startServer(options: ServerOptions): Promise<RunningServer> {
   const engine = options.latex === undefined ? await detectLatex() : options.latex
+  if (engine?.distribution === 'miktex') {
+    console.warn(
+      'Using MiKTeX: documents can read files outside their project folder. ' +
+        'Fine for local development; deploy with TeX Live instead.',
+    )
+  }
   const compiler = new Compiler(engine, {
     buildDir: path.join(options.dataDir, 'build'),
     debounceMs: options.compileDebounceMs,

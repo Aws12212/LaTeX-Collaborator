@@ -52,16 +52,41 @@ browser ── GET /api/docs/:doc/pdf ──────▶ latest PDF (kept in 
   source has not changed, with a cap on concurrent TeX processes
   (`server/src/compiler.ts`). Results are pushed to every browser over
   Server-Sent Events.
-- **Running TeX safely.** `server/src/latex.ts` runs `pdflatex` with a fixed
-  argument list, shell escape disabled, and a timeout. This is not yet a full
-  sandbox; see below.
+- **Running TeX safely.** A document is a program, so `server/src/latex.ts`
+  runs `pdflatex` with as little power as possible: a fixed argument list,
+  shell escape disabled, a timeout, only an allowlisted set of environment
+  variables (so server secrets never reach TeX), and TeX Live's "paranoid"
+  file access, which stops a document reading or writing anything outside its
+  own folder, such as other people's documents. MiKTeX ignores that last
+  setting, so use TeX Live anywhere the server is public.
+- **Deployment.** The server runs in a container (`Dockerfile`) with TeX Live,
+  as an unprivileged user, on one machine with a persistent volume for data.
+  CI builds the image, runs the test suite inside it against real TeX Live,
+  and checks the built server starts.
+
+## Deploying to Fly.io
+
+One-time setup, with the [`fly` command-line tool](https://fly.io/docs/flyctl/install/)
+installed and signed in:
+
+```bash
+fly launch --no-deploy
+```
+
+```bash
+fly volumes create collab_tex_data --region yyz --size 1
+```
+
+Then, to deploy (and after every change):
+
+```bash
+fly deploy
+```
 
 ## Not done yet
 
-- **Sandboxing.** TeX can still read any file the server user can read.
-  Compiles must run in a container before this is exposed to the internet.
 - **Accounts and permissions.** Anyone with a document's link can edit it.
 - **File management.** Files can be added and deleted but not renamed or
   moved, and figures cannot be previewed on their own.
-- **Deployment.** `npm start` builds the web app and serves it from the API
-  server, but nothing is hosted yet.
+- **Extra fonts.** The image leaves out `texlive-fonts-extra` to stay small,
+  so packages such as FiraSans are not available.

@@ -2,7 +2,13 @@ import { existsSync } from 'node:fs'
 import { writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { compileLatex, detectLatex, parseErrors, type ProjectSnapshot } from '../src/latex.ts'
+import {
+  compileLatex,
+  detectLatex,
+  latexEnvironment,
+  parseErrors,
+  type ProjectSnapshot,
+} from '../src/latex.ts'
 import { projectOf, tempDir } from './helpers.ts'
 
 const engine = await detectLatex()
@@ -43,6 +49,65 @@ describe('parseErrors', () => {
     ])
   })
 })
+
+describe('latexEnvironment', () => {
+  it('passes on only what TeX needs, never server secrets', () => {
+    const env = latexEnvironment({
+      PATH: '/usr/bin',
+      HOME: '/home/node',
+      EMAIL_API_KEY: 'secret-key',
+      DATABASE_URL: 'postgres://user:password@host/db',
+    })
+
+    expect(env).toEqual({
+      PATH: '/usr/bin',
+      HOME: '/home/node',
+      openin_any: 'p',
+      openout_any: 'p',
+    })
+  })
+})
+
+// Only TeX Live honours openin_any/openout_any, so these run where the
+// server is deployed (and in CI's Docker build), not with MiKTeX.
+describe.skipIf(engine?.distribution !== 'texlive')(
+  'compileLatex keeps documents inside their folder',
+  { timeout: 120_000 },
+  () => {
+    let root: Awaited<ReturnType<typeof tempDir>>
+    let workDir: string
+    let secretFile: string
+
+    beforeEach(async () => {
+      // root/secret.tex stands in for another user's document.
+      root = await tempDir()
+      workDir = path.join(root.dir, 'work')
+      secretFile = path.join(root.dir, 'secret.tex')
+      await writeFile(secretFile, 'TOP-SECRET-CONTENT')
+    })
+    afterEach(() => root.remove())
+
+    it.each([
+      ['an absolute path', () => secretFile],
+      ['a path into a parent folder', () => '../secret.tex'],
+    ])('refuses to read a file through %s', async (_label, target) => {
+      const source = document(String.raw`\input{${target().split(path.sep).join('/')}}`)
+      const result = await compileLatex(engine!, projectOf(source), workDir)
+
+      expect(result.ok).toBe(false)
+      expect(result.log).not.toContain('TOP-SECRET-CONTENT')
+    })
+
+    it('refuses to write a file into a parent folder', async () => {
+      const source = document(
+        String.raw`\newwrite\out\immediate\openout\out=../escaped.txt\immediate\write\out{x}\immediate\closeout\out Hi.`,
+      )
+      await compileLatex(engine!, projectOf(source), workDir)
+
+      expect(existsSync(path.join(root.dir, 'escaped.txt'))).toBe(false)
+    })
+  },
+)
 
 // These run the real pdflatex and are skipped on machines without TeX.
 describe.skipIf(!engine)('compileLatex', { timeout: 120_000 }, () => {

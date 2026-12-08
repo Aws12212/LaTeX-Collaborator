@@ -13,6 +13,8 @@ const server = await startServer({
   dataDir: process.env.DATA_DIR ?? path.join(root, 'data'),
   // Serve the built web app if there is one; in development Vite serves it.
   staticDir: existsSync(webDist) ? webDist : undefined,
+  // Set on Fly.io (fly.toml), where a proxy reports each visitor's address.
+  trustProxy: process.env.TRUST_PROXY === 'fly',
 }).catch((err: NodeJS.ErrnoException) => {
   if (err.code !== 'EADDRINUSE') throw err
   console.error(

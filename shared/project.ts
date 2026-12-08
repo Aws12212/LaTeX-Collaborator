@@ -8,6 +8,11 @@ export const MAIN_FILE = 'main.tex'
 /** Keys inside the shared Y.Doc. */
 export const FILES_KEY = 'files' // Y.Map<Y.Text>: collaboratively edited text files
 export const ASSETS_KEY = 'assets' // Y.Map<AssetInfo>: uploaded figures (metadata only)
+// Y.Map written by the server. Its "infoVersion" changes whenever the
+// document's owners or settings change, telling browsers to fetch them again.
+// It is only a signal: the owners and settings themselves live on the server,
+// where browsers cannot change them directly.
+export const META_KEY = 'meta'
 
 export const MAX_FILES = 300
 export const MAX_TEXT_BYTES = 1024 * 1024

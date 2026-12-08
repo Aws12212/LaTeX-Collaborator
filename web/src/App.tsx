@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useState } from 'react'
 import { MAIN_FILE } from '../../shared/project.ts'
+import { type Account, renameAccount } from './account'
 import { type CompileStatus, useCompileStatus } from './compileStatus'
+import { useDocInfo } from './docInfo'
 import { Editor, type Jump } from './Editor'
 import { Files } from './Files'
-import { loadIdentity, saveIdentity } from './identity'
+import { loadColor } from './identity'
+import { People } from './People'
 import { Preview } from './Preview'
 import {
   type ConnectionState,
@@ -85,21 +88,42 @@ function compileLabel(status: CompileStatus): string {
   }
 }
 
-export function App({ docId }: { docId: string }) {
-  const [identity, setIdentity] = useState(loadIdentity)
+/** Saves display-name edits to the account once typing pauses. */
+function useAccountName(initial: Account) {
+  const [account, setAccount] = useState(initial)
+  const [name, setName] = useState(initial.displayName)
+
+  useEffect(() => {
+    const wanted = name.trim()
+    if (!wanted || wanted === account.displayName) return
+    const timer = window.setTimeout(() => {
+      renameAccount(wanted)
+        .then(setAccount)
+        .catch((err) => console.error('Could not save your name:', err))
+    }, 600)
+    return () => window.clearTimeout(timer)
+  }, [name, account.displayName])
+
+  return { account, name, setName, resetName: () => setName(account.displayName) }
+}
+
+export function App({ docId, initialAccount }: { docId: string; initialAccount: Account }) {
+  const { account, name, setName, resetName } = useAccountName(initialAccount)
+  const [color] = useState(loadColor)
   const session = useSession(docId)
   const connection = useConnection(session)
   const peers = usePeers(session)
   const files = useFiles(session)
   const compile = useCompileStatus(docId, connection === 'connected')
+  const { info, refresh: refreshInfo } = useDocInfo(docId, session, connection === 'connected')
   const [activePath, setActivePath] = useState(MAIN_FILE)
   const [jump, setJump] = useState<Jump | null>(null)
   const [copied, setCopied] = useState(false)
+  const [showPeople, setShowPeople] = useState(false)
 
   useEffect(() => {
-    session?.setUser(identity)
-    saveIdentity(identity)
-  }, [session, identity])
+    session?.setUser({ accountId: account.id, name: name.trim() || account.displayName, color })
+  }, [session, account, name, color])
 
   // If someone deletes the file you have open, fall back to main.tex.
   useEffect(() => {
@@ -166,10 +190,16 @@ export function App({ docId }: { docId: string }) {
           <input
             className="name"
             aria-label="Your name"
-            value={identity.name}
+            value={name}
             maxLength={32}
-            onChange={(event) => setIdentity({ ...identity, name: event.target.value })}
+            onChange={(event) => setName(event.target.value)}
+            onBlur={() => {
+              if (!name.trim()) resetName()
+            }}
           />
+          <button className="button" onClick={() => setShowPeople(true)}>
+            {info?.youAreOwner ? 'People · owner' : 'People'}
+          </button>
           <button className="button button-primary" onClick={() => void copyLink()}>
             {copied ? 'Link copied' : 'Copy link'}
           </button>
@@ -193,6 +223,17 @@ export function App({ docId }: { docId: string }) {
           <Preview docId={docId} compile={compile} onJump={onJump} />
         </section>
       </main>
+
+      {showPeople && (
+        <People
+          docId={docId}
+          account={account}
+          info={info}
+          peers={peers}
+          onChanged={refreshInfo}
+          onClose={() => setShowPeople(false)}
+        />
+      )}
     </div>
   )
 }

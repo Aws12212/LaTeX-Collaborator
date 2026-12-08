@@ -6,8 +6,22 @@
 //   POST /api/docs/:docId/compile    compile now instead of waiting for a pause
 //   PUT  /api/docs/:docId/assets/*   upload a figure (PDF, PNG, JPEG)
 //   DELETE /api/docs/:docId/assets/* remove a figure
+//
+//   POST /api/accounts               create a guest account (sets the key cookie)
+//   GET  /api/me                     the signed-in account
+//   PATCH /api/me                    change your display name
+//   GET  /api/me/recovery-code       your secret key, to sign in elsewhere
+//   POST /api/session                sign in with a recovery code
+//
+//   POST /api/docs                   create a document you own
+//   GET  /api/docs/:docId            its owners and settings
+//   POST /api/docs/:docId/owners             make someone an owner   (owners.ts)
+//   DELETE /api/docs/:docId/owners/:account  remove an owner         (owners.ts)
+//   PATCH /api/docs/:docId/settings          change settings         (owners.ts)
+//
 //   GET  /api/health
 //   GET  /*                          the built web app, when `staticDir` is set
+import { mkdirSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import http, { type IncomingMessage, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
@@ -19,9 +33,30 @@ import {
   MAX_ASSET_BYTES,
   normalizePath,
 } from '../../shared/project.ts'
+import { type Account, AccountStore } from './accounts.ts'
 import { AssetLimitError, AssetStore } from './assets.ts'
 import { Compiler, type CompilerOptions } from './compiler.ts'
+import { openDatabase } from './db.ts'
+import { DEFAULT_TIME_ZONE, DocumentStore, isValidTimeZone } from './documents.ts'
+import {
+  clientAddress,
+  HttpError,
+  isHttps,
+  parseCookies,
+  readBody,
+  readJson,
+  type RouteResult,
+  sendJson,
+  serializeCookie,
+} from './http.ts'
 import { detectLatex, type LatexEngine, type ProjectSnapshot } from './latex.ts'
+import {
+  handleAddOwner,
+  handleRemoveOwner,
+  handleUpdateSettings,
+  type OwnerRouteContext,
+} from './owners.ts'
+import { RateLimiter } from './rateLimit.ts'
 import { RoomManager } from './rooms.ts'
 import { DocStore } from './store.ts'
 
@@ -36,6 +71,10 @@ export interface ServerOptions {
   /** Override LaTeX detection: an engine, or null to disable compiling. */
   latex?: LatexEngine | null
   compile?: CompilerOptions['compile']
+  /** True behind Fly.io's proxy, so the visitor's real address is used. */
+  trustProxy?: boolean
+  /** How many accounts one network address may create per hour. */
+  accountsPerHour?: number
 }
 
 export interface RunningServer {
@@ -48,34 +87,16 @@ const DOC_ID = '[A-Za-z0-9_-]{1,64}'
 const WS_ROUTE = new RegExp(`^/ws/(${DOC_ID})$`)
 const API_ROUTE = new RegExp(`^/api/docs/(${DOC_ID})/(events|pdf|compile)$`)
 const ASSET_ROUTE = new RegExp(`^/api/docs/(${DOC_ID})/assets/(.+)$`)
+const DOC_ROUTE = new RegExp(`^/api/docs/(${DOC_ID})$`)
+const OWNERS_ROUTE = new RegExp(`^/api/docs/(${DOC_ID})/owners$`)
+const OWNER_ROUTE = new RegExp(`^/api/docs/(${DOC_ID})/owners/([a-z0-9]{1,64})$`)
+const SETTINGS_ROUTE = new RegExp(`^/api/docs/(${DOC_ID})/settings$`)
 const MAX_MESSAGE_BYTES = 4 * 1024 * 1024
 
-/**
- * Reads a request body, or returns null if it is larger than `limit` bytes.
- *
- * An oversized body is still read to the end (and thrown away) so the client
- * gets a proper "too large" response; hanging up mid-upload would show up in
- * the browser as a network error instead. A body several times over the limit
- * is not worth being polite about and is cut off.
- */
-function readBody(req: IncomingMessage, limit: number): Promise<Buffer | null> {
-  return new Promise((resolve) => {
-    let chunks: Buffer[] = []
-    let size = 0
-    let tooLarge = Number(req.headers['content-length'] ?? 0) > limit
-    req.on('data', (chunk: Buffer) => {
-      size += chunk.length
-      if (size > limit) {
-        tooLarge = true
-        chunks = []
-      }
-      if (size > limit * 4) req.destroy()
-      else if (!tooLarge) chunks.push(chunk)
-    })
-    req.on('end', () => resolve(tooLarge ? null : Buffer.concat(chunks)))
-    req.on('close', () => resolve(null)) // aborted or cut off; a no-op after 'end'
-  })
-}
+/** The cookie holding the visitor's secret key. */
+const KEY_COOKIE = 'collab_tex_key'
+const KEY_COOKIE_MAX_AGE = 10 * 365 * 24 * 60 * 60 // ten years
+const HOUR = 60 * 60 * 1000
 
 function decodePath(encoded: string): string | null {
   try {
@@ -98,11 +119,6 @@ const CONTENT_TYPES: Record<string, string> = {
   '.map': 'application/json',
 }
 
-function sendJson(res: ServerResponse, status: number, body: unknown): void {
-  res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
-  res.end(JSON.stringify(body))
-}
-
 export async function startServer(options: ServerOptions): Promise<RunningServer> {
   const engine = options.latex === undefined ? await detectLatex() : options.latex
   if (engine?.distribution === 'miktex') {
@@ -117,6 +133,14 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
     compile: options.compile,
   })
   const assets = new AssetStore(options.dataDir)
+  mkdirSync(options.dataDir, { recursive: true })
+  const db = openDatabase(path.join(options.dataDir, 'app.db'))
+  const accounts = new AccountStore(db)
+  const documents = new DocumentStore(db)
+  const trustProxy = options.trustProxy ?? false
+  const accountLimiter = new RateLimiter(options.accountsPerHour ?? 30, HOUR)
+  const signInLimiter = new RateLimiter(30, HOUR)
+  const documentLimiter = new RateLimiter(120, HOUR)
   const rooms: RoomManager = new RoomManager(new DocStore(options.dataDir), {
     saveDebounceMs: options.saveDebounceMs,
     onChange: (room) => compiler.request(room.id, snapshot(room.id)),
@@ -231,6 +255,117 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
     sendJson(res, existed ? 200 : 404, existed ? { deleted: projectPath } : { error: 'Not found' })
   }
 
+  // --- Accounts --------------------------------------------------------------
+
+  function cookieKey(req: IncomingMessage): string | undefined {
+    return parseCookies(req.headers.cookie).get(KEY_COOKIE)
+  }
+
+  /** The account making this request, or null if it carries no valid key. */
+  function callerOf(req: IncomingMessage): Account | null {
+    return accounts.authenticate(cookieKey(req))
+  }
+
+  function requireCaller(req: IncomingMessage): Account {
+    const caller = callerOf(req)
+    if (!caller) throw new HttpError(401, 'You need an account to do that')
+    return caller
+  }
+
+  function keyCookie(req: IncomingMessage, key: string): Record<string, string> {
+    return {
+      'Set-Cookie': serializeCookie(KEY_COOKIE, key, {
+        maxAgeSeconds: KEY_COOKIE_MAX_AGE,
+        secure: isHttps(req),
+      }),
+    }
+  }
+
+  function rateLimit(limiter: RateLimiter, req: IncomingMessage): void {
+    if (!limiter.allow(clientAddress(req, trustProxy))) {
+      throw new HttpError(429, 'Too many requests from your network; try again later')
+    }
+  }
+
+  async function handleCreateAccount(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    // A browser that already has an account keeps it.
+    const existing = callerOf(req)
+    if (existing) {
+      sendJson(res, 200, { account: existing })
+      return
+    }
+    rateLimit(accountLimiter, req)
+    const body = (await readJson(req)) as { displayName?: unknown }
+    const displayName = typeof body?.displayName === 'string' ? body.displayName : null
+    const { account, key } = accounts.create(displayName)
+    sendJson(res, 201, { account }, keyCookie(req, key))
+  }
+
+  async function handleRename(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const caller = requireCaller(req)
+    const body = (await readJson(req)) as { displayName?: unknown }
+    const account = accounts.rename(caller.id, body?.displayName)
+    if (!account) throw new HttpError(400, 'Choose a name of 1 to 32 characters')
+    sendJson(res, 200, { account })
+  }
+
+  // The key lives in an HttpOnly cookie that page scripts cannot read, so the
+  // page asks the server for it when the person wants their recovery code.
+  // Only a request already carrying the key gets it back.
+  function handleRecoveryCode(req: IncomingMessage, res: ServerResponse): void {
+    requireCaller(req)
+    sendJson(res, 200, { code: cookieKey(req) })
+  }
+
+  async function handleSignIn(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    rateLimit(signInLimiter, req)
+    const body = (await readJson(req)) as { code?: unknown }
+    const code = typeof body?.code === 'string' ? body.code.trim() : ''
+    const account = accounts.authenticate(code)
+    if (!account) throw new HttpError(401, 'That recovery code is not valid')
+    sendJson(res, 200, { account }, keyCookie(req, code))
+  }
+
+  // --- Documents with owners -------------------------------------------------
+
+  async function handleCreateDocument(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const caller = requireCaller(req)
+    rateLimit(documentLimiter, req)
+    const body = (await readJson(req)) as { timeZone?: unknown }
+    const timeZone = isValidTimeZone(body?.timeZone) ? body.timeZone : DEFAULT_TIME_ZONE
+    const document = documents.create(caller.id, timeZone)
+    sendJson(res, 201, { id: document.id, timeZone: document.timeZone })
+  }
+
+  function handleDocumentInfo(id: string, req: IncomingMessage, res: ServerResponse): void {
+    const document = documents.get(id)
+    const owners = document ? documents.listOwners(id) : []
+    const caller = callerOf(req)
+    sendJson(res, 200, {
+      id,
+      // False for documents opened by link before accounts existed.
+      hasOwners: document !== null,
+      timeZone: document?.timeZone ?? null,
+      owners,
+      youAreOwner: caller !== null && owners.some((owner) => owner.id === caller.id),
+    })
+  }
+
+  function ownerContext(id: string, req: IncomingMessage): OwnerRouteContext {
+    return {
+      db,
+      accounts,
+      documents,
+      caller: callerOf(req),
+      readJson: () => readJson(req),
+      notifyChanged: () => rooms.withRoom(id, (room) => room.signalInfoChanged()),
+    }
+  }
+
+  function sendResult(res: ServerResponse, result: RouteResult): void {
+    sendJson(res, result.status, result.body)
+  }
+
   async function handleStatic(pathname: string, res: ServerResponse): Promise<void> {
     const root = path.resolve(options.staticDir!)
     let file = path.resolve(root, `.${decodeURIComponent(pathname)}`)
@@ -263,6 +398,36 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
       return
     }
 
+    if (pathname === '/api/accounts' && req.method === 'POST') return handleCreateAccount(req, res)
+    if (pathname === '/api/me' && req.method === 'GET') {
+      sendJson(res, 200, { account: requireCaller(req) })
+      return
+    }
+    if (pathname === '/api/me' && req.method === 'PATCH') return handleRename(req, res)
+    if (pathname === '/api/me/recovery-code' && req.method === 'GET') return handleRecoveryCode(req, res)
+    if (pathname === '/api/session' && req.method === 'POST') return handleSignIn(req, res)
+    if (pathname === '/api/docs' && req.method === 'POST') return handleCreateDocument(req, res)
+
+    const doc = DOC_ROUTE.exec(pathname)
+    if (doc && req.method === 'GET') return handleDocumentInfo(doc[1], req, res)
+
+    const owners = OWNERS_ROUTE.exec(pathname)
+    if (owners && req.method === 'POST') {
+      return sendResult(res, await handleAddOwner(ownerContext(owners[1], req), owners[1]))
+    }
+    const owner = OWNER_ROUTE.exec(pathname)
+    if (owner && req.method === 'DELETE') {
+      return sendResult(res, await handleRemoveOwner(ownerContext(owner[1], req), owner[1], owner[2]))
+    }
+    const settings = SETTINGS_ROUTE.exec(pathname)
+    if (settings && req.method === 'PATCH') {
+      return sendResult(res, await handleUpdateSettings(ownerContext(settings[1], req), settings[1]))
+    }
+    if (doc || owners || owner || settings) {
+      sendJson(res, 405, { error: 'Method not allowed' })
+      return
+    }
+
     const api = API_ROUTE.exec(pathname)
     if (api) {
       const [, id, action] = api
@@ -292,6 +457,10 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
 
   const server = http.createServer((req, res) => {
     handleRequest(req, res).catch((err) => {
+      if (err instanceof HttpError && !res.headersSent) {
+        sendJson(res, err.status, { error: err.message })
+        return
+      }
       console.error('[http] request failed:', err)
       if (!res.headersSent) sendJson(res, 500, { error: 'Internal server error' })
       else res.end()
@@ -327,6 +496,7 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
       for (const ws of wss.clients) ws.terminate()
       await rooms.close()
       compiler.close()
+      db.close()
       wss.close()
       server.closeAllConnections()
       await new Promise<void>((resolve) => server.close(() => resolve()))

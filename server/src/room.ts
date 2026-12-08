@@ -21,6 +21,7 @@ import {
   MAIN_FILE,
   MAX_FILES,
   MAX_TEXT_BYTES,
+  META_KEY,
 } from '../../shared/project.ts'
 
 const MESSAGE_SYNC = 0
@@ -126,6 +127,11 @@ export class Room {
 
   deleteAsset(path: string): void {
     this.doc.getMap<AssetInfo>(ASSETS_KEY).delete(path)
+  }
+
+  /** Tells every connected browser to fetch the owners and settings again. */
+  signalInfoChanged(): void {
+    this.doc.getMap<number>(META_KEY).set('infoVersion', Date.now())
   }
 
   /**

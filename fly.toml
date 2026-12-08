@@ -11,6 +11,10 @@ kill_timeout = '30s'
 [build]
   dockerfile = 'Dockerfile'
 
+[env]
+  # Fly.io's proxy reports each visitor's real address; trust it for rate limits.
+  TRUST_PROXY = 'fly'
+
 [[mounts]]
   source = 'collab_tex_data'
   destination = '/data'

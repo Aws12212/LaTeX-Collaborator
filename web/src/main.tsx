@@ -1,24 +1,33 @@
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
+import { browserTimeZone, createDocument, ensureAccount } from './account'
 import { App } from './App'
+import { legacyName } from './identity'
 import './styles.css'
 
-// A document lives at /d/<id>. Anyone with the link edits the same document.
+// A document lives at /d/<id>. Anyone with the link can edit it.
 const DOC_PATH = /^\/d\/([A-Za-z0-9_-]{1,64})$/
 
-function newDocId(): string {
-  const alphabet = 'abcdefghijkmnpqrstuvwxyz23456789' // no look-alike characters
-  const bytes = crypto.getRandomValues(new Uint8Array(12))
-  return Array.from(bytes, (byte) => alphabet[byte % alphabet.length]).join('')
-}
+const root = document.getElementById('root')!
 
-const match = DOC_PATH.exec(location.pathname)
-if (!match) {
-  location.replace(`/d/${newDocId()}`)
-} else {
-  createRoot(document.getElementById('root')!).render(
+async function start() {
+  const account = await ensureAccount(legacyName())
+  const match = DOC_PATH.exec(location.pathname)
+  if (!match) {
+    // The server creates the document, so it can record you as its owner.
+    const id = await createDocument(browserTimeZone())
+    location.replace(`/d/${id}`)
+    return
+  }
+  createRoot(root).render(
     <StrictMode>
-      <App docId={match[1]} />
+      <App docId={match[1]} initialAccount={account} />
     </StrictMode>,
   )
 }
+
+start().catch((err) => {
+  console.error(err)
+  root.textContent = `collab-tex could not start: ${err instanceof Error ? err.message : String(err)}`
+  root.className = 'startup-error'
+})

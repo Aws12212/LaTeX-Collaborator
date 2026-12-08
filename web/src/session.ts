@@ -10,6 +10,7 @@ import {
   FILES_KEY,
   isValidPath,
   MAIN_FILE,
+  META_KEY,
 } from '../../shared/project.ts'
 import type { Identity } from './identity'
 
@@ -17,6 +18,12 @@ export type ConnectionState = 'connecting' | 'connected' | 'disconnected'
 
 export interface Peer {
   clientId: number
+  /**
+   * The account this person says they are. Each browser reports its own, so
+   * it could be made up: fine for picking someone to make an owner (the
+   * server makes that real account the owner), never proof of who they are.
+   */
+  accountId: string | null
   name: string
   color: string
   isSelf: boolean
@@ -40,6 +47,8 @@ export interface Session {
   deleteFile(file: ProjectFile): Promise<void>
   /** Calls `listener` whenever files are added or removed. Returns an unsubscribe function. */
   onFilesChange(listener: () => void): () => void
+  /** Calls `listener` when the server says the owners or settings changed. */
+  onInfoChange(listener: () => void): () => void
   setUser(identity: Identity): void
   peers(): Peer[]
   destroy(): void
@@ -115,8 +124,15 @@ export function openSession(docId: string): Session {
         assets.unobserve(listener)
       }
     },
+    onInfoChange(listener) {
+      const meta = ydoc.getMap(META_KEY)
+      const observer = () => listener()
+      meta.observe(observer)
+      return () => meta.unobserve(observer)
+    },
     setUser(identity) {
       provider.awareness.setLocalStateField('user', {
+        accountId: identity.accountId,
         name: identity.name,
         color: identity.color,
         colorLight: `${identity.color}33`,
@@ -125,10 +141,11 @@ export function openSession(docId: string): Session {
     peers() {
       const peers: Peer[] = []
       for (const [clientId, state] of provider.awareness.getStates()) {
-        const user = state.user as { name?: unknown; color?: unknown } | undefined
+        const user = state.user as { accountId?: unknown; name?: unknown; color?: unknown } | undefined
         if (!user) continue
         peers.push({
           clientId,
+          accountId: typeof user.accountId === 'string' ? user.accountId : null,
           name: typeof user.name === 'string' && user.name ? user.name : 'Anonymous',
           color: typeof user.color === 'string' ? user.color : '#888888',
           isSelf: clientId === ydoc.clientID,

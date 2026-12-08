@@ -47,6 +47,45 @@ export function connect(port: number, docId: string): TestClient {
   }
 }
 
+export interface SignedIn {
+  /** The Cookie header to send to act as this account. */
+  cookie: string
+  account: { id: string; displayName: string; hasEmail: boolean }
+}
+
+/** Creates a guest account, like a browser's first visit. */
+export async function signUp(url: string, displayName?: string): Promise<SignedIn> {
+  const response = await fetch(`${url}/api/accounts`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(displayName ? { displayName } : {}),
+  })
+  if (response.status !== 201) throw new Error(`sign-up failed: ${response.status}`)
+  const setCookie = response.headers.get('set-cookie') ?? ''
+  const { account } = (await response.json()) as { account: SignedIn['account'] }
+  return { cookie: setCookie.split(';')[0], account }
+}
+
+/** Sends a JSON request, optionally as a signed-in account. */
+export async function api(
+  url: string,
+  method: string,
+  path: string,
+  options: { as?: SignedIn; body?: unknown; headers?: Record<string, string> } = {},
+): Promise<{ status: number; body: any; headers: Headers }> {
+  const response = await fetch(`${url}${path}`, {
+    method,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(options.as ? { Cookie: options.as.cookie } : {}),
+      ...options.headers,
+    },
+    body: options.body === undefined ? undefined : JSON.stringify(options.body),
+  })
+  const text = await response.text()
+  return { status: response.status, body: text ? JSON.parse(text) : null, headers: response.headers }
+}
+
 export async function waitFor(condition: () => boolean, what: string, timeoutMs = 5000): Promise<void> {
   const deadline = Date.now() + timeoutMs
   while (!condition()) {

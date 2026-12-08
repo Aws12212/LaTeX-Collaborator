@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   type Account,
   changeTimeZone,
@@ -9,6 +9,7 @@ import {
   signInWithCode,
 } from './account'
 import type { Peer } from './session'
+import { TimeZonePicker } from './TimeZonePicker'
 
 interface PeopleProps {
   docId: string
@@ -20,14 +21,6 @@ interface PeopleProps {
   onClose: () => void
 }
 
-function timeZones(): string[] {
-  try {
-    return Intl.supportedValuesOf('timeZone')
-  } catch {
-    return ['UTC']
-  }
-}
-
 /** The People dialog: owners, who is here, document settings and your account. */
 export function People({ docId, account, info, peers, onChanged, onClose }: PeopleProps) {
   const dialogRef = useRef<HTMLDialogElement>(null)
@@ -35,7 +28,6 @@ export function People({ docId, account, info, peers, onChanged, onClose }: Peop
   const [busy, setBusy] = useState(false)
   const [recoveryCode, setRecoveryCode] = useState<string | null>(null)
   const [codeInput, setCodeInput] = useState('')
-  const zones = useMemo(timeZones, [])
 
   useEffect(() => {
     dialogRef.current?.showModal()
@@ -158,19 +150,11 @@ export function People({ docId, account, info, peers, onChanged, onClose }: Peop
             <h3>Time zone</h3>
             <p className="muted">Version history uses it to decide where one day ends.</p>
             {canManage ? (
-              <select
-                className="select"
-                aria-label="Document time zone"
+              <TimeZonePicker
                 value={info?.timeZone ?? 'UTC'}
                 disabled={busy}
-                onChange={(event) => void run(() => changeTimeZone(docId, event.target.value))}
-              >
-                {zones.map((zone) => (
-                  <option key={zone} value={zone}>
-                    {zone}
-                  </option>
-                ))}
-              </select>
+                onChange={(zone) => void run(() => changeTimeZone(docId, zone))}
+              />
             ) : (
               <p>{info?.timeZone ?? '…'}</p>
             )}

@@ -33,6 +33,27 @@ const MIGRATIONS: string[] = [
     PRIMARY KEY (document_id, account_id)
   );
   `,
+
+  // 2: version history
+  `
+  CREATE TABLE versions (
+    id          INTEGER PRIMARY KEY,         -- numbered automatically
+    document_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+    kind        TEXT NOT NULL CHECK (kind IN ('daily', 'checkpoint')),
+    day         TEXT,                        -- daily saves: 'YYYY-MM-DD' in the document's time zone
+    name        TEXT,                        -- checkpoints: the name someone gave it
+    created_by  TEXT REFERENCES accounts(id), -- checkpoints: who saved it (empty if the server did)
+    saved_at    INTEGER NOT NULL,            -- milliseconds since 1970, as JavaScript's Date.now()
+    pinned      INTEGER NOT NULL DEFAULT 0,  -- 1 if an owner pinned this checkpoint
+    state       BLOB NOT NULL,               -- the whole document at that moment
+    CHECK ((kind = 'daily') = (day IS NOT NULL)),
+    CHECK ((kind = 'checkpoint') = (name IS NOT NULL))
+  );
+
+  -- At most one daily save per document per day. Checkpoints have no day
+  -- (NULL), and NULLs never clash in a UNIQUE index, so they are unaffected.
+  CREATE UNIQUE INDEX versions_one_per_day ON versions (document_id, day);
+  `,
 ]
 
 export type Database = DatabaseSync

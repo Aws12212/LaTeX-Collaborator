@@ -19,6 +19,12 @@
 //   DELETE /api/docs/:docId/owners/:account  remove an owner         (owners.ts)
 //   PATCH /api/docs/:docId/settings          change settings         (owners.ts)
 //
+//   GET  /api/docs/:docId/versions                 version history
+//   POST /api/docs/:docId/versions                 save a named checkpoint
+//   POST /api/docs/:docId/versions/:id/restore     restore a version
+//   PATCH /api/docs/:docId/versions/:id            pin or unpin (owners)
+//   DELETE /api/docs/:docId/versions/:id           delete a checkpoint (owners)
+//
 //   GET  /api/health
 //   GET  /*                          the built web app, when `staticDir` is set
 import { mkdirSync } from 'node:fs'
@@ -33,7 +39,7 @@ import {
   MAX_ASSET_BYTES,
   normalizePath,
 } from '../../shared/project.ts'
-import { type Account, AccountStore } from './accounts.ts'
+import { type Account, AccountStore, normalizeDisplayName } from './accounts.ts'
 import { AssetLimitError, AssetStore } from './assets.ts'
 import { Compiler, type CompilerOptions } from './compiler.ts'
 import { openDatabase } from './db.ts'
@@ -49,13 +55,24 @@ import {
   sendJson,
   serializeCookie,
 } from './http.ts'
+import { DailySaver } from './history.ts'
 import { detectLatex, type LatexEngine, type ProjectSnapshot } from './latex.ts'
 import {
   handleAddOwner,
   handleRemoveOwner,
   handleUpdateSettings,
+  isOwner,
   type OwnerRouteContext,
 } from './owners.ts'
+import {
+  addCheckpoint,
+  deleteCheckpoint,
+  getVersionState,
+  listVersions,
+  MAX_CHECKPOINTS,
+  MAX_DAILY_SAVES,
+  setPinned,
+} from './versions.ts'
 import { RateLimiter } from './rateLimit.ts'
 import { RoomManager } from './rooms.ts'
 import { DocStore } from './store.ts'
@@ -75,6 +92,8 @@ export interface ServerOptions {
   trustProxy?: boolean
   /** How many accounts one network address may create per hour. */
   accountsPerHour?: number
+  /** At most one daily-save write per document per this many ms. */
+  dailySaveIntervalMs?: number
 }
 
 export interface RunningServer {
@@ -91,6 +110,10 @@ const DOC_ROUTE = new RegExp(`^/api/docs/(${DOC_ID})$`)
 const OWNERS_ROUTE = new RegExp(`^/api/docs/(${DOC_ID})/owners$`)
 const OWNER_ROUTE = new RegExp(`^/api/docs/(${DOC_ID})/owners/([a-z0-9]{1,64})$`)
 const SETTINGS_ROUTE = new RegExp(`^/api/docs/(${DOC_ID})/settings$`)
+const VERSIONS_ROUTE = new RegExp(`^/api/docs/(${DOC_ID})/versions$`)
+const VERSION_ROUTE = new RegExp(`^/api/docs/(${DOC_ID})/versions/(\\d{1,15})$`)
+const RESTORE_ROUTE = new RegExp(`^/api/docs/(${DOC_ID})/versions/(\\d{1,15})/restore$`)
+const MAX_CHECKPOINT_NAME = 60
 const MAX_MESSAGE_BYTES = 4 * 1024 * 1024
 
 /** The cookie holding the visitor's secret key. */
@@ -141,12 +164,17 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
   const accountLimiter = new RateLimiter(options.accountsPerHour ?? 30, HOUR)
   const signInLimiter = new RateLimiter(30, HOUR)
   const documentLimiter = new RateLimiter(120, HOUR)
+  const dailySaver = new DailySaver(db, documents, options.dailySaveIntervalMs)
   const rooms: RoomManager = new RoomManager(new DocStore(options.dataDir), {
     saveDebounceMs: options.saveDebounceMs,
     onChange: (room) => compiler.request(room.id, snapshot(room.id)),
     // Compile straight away for the first person in; a no-op if the PDF is current.
     onJoin: (room) => compiler.request(room.id, snapshot(room.id), 0),
-    onEvict: (id) => compiler.forget(id),
+    onSaved: (id, state) => dailySaver.record(id, state),
+    onEvict: (id) => {
+      dailySaver.flush(id) // the last work before everyone left
+      compiler.forget(id)
+    },
   })
 
   /**
@@ -366,6 +394,84 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
     sendJson(res, result.status, result.body)
   }
 
+  // --- Version history -------------------------------------------------------
+
+  /** Signed in, and the document has a record (only those have history). */
+  function requireHistory(id: string, req: IncomingMessage): Account {
+    const caller = requireCaller(req)
+    if (!documents.get(id)) throw new HttpError(404, 'This document has no version history')
+    return caller
+  }
+
+  function requireOwnerOf(id: string, req: IncomingMessage): Account {
+    const caller = requireHistory(id, req)
+    if (!isOwner(db, id, caller.id)) throw new HttpError(403, 'Only owners can do that')
+    return caller
+  }
+
+  /** Tells open browsers to refresh owners, settings and versions. */
+  function signalChanged(id: string): Promise<void> {
+    return rooms.withRoom(id, (room) => room.signalInfoChanged())
+  }
+
+  function handleListVersions(id: string, req: IncomingMessage, res: ServerResponse): void {
+    const caller = requireHistory(id, req)
+    sendJson(res, 200, {
+      versions: listVersions(db, id),
+      limits: { daily: MAX_DAILY_SAVES, checkpoints: MAX_CHECKPOINTS },
+      canManage: isOwner(db, id, caller.id),
+    })
+  }
+
+  async function handleSaveCheckpoint(id: string, req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const caller = requireHistory(id, req)
+    const body = (await readJson(req)) as { name?: unknown }
+    const name = normalizeDisplayName(body?.name, MAX_CHECKPOINT_NAME)
+    if (!name) throw new HttpError(400, 'Give the version a name')
+    const state = await rooms.withRoom(id, (room) => room.encodeState())
+    const result = addCheckpoint(db, id, name, caller.id, state, Date.now())
+    if (result === 'all-pinned') {
+      throw new HttpError(409, 'Every saved version is pinned; an owner must unpin or delete one first')
+    }
+    await signalChanged(id)
+    sendJson(res, 201, result)
+  }
+
+  async function handleRestore(id: string, versionId: number, req: IncomingMessage, res: ServerResponse): Promise<void> {
+    requireHistory(id, req)
+    const version = listVersions(db, id).find((v) => v.id === versionId)
+    const state = getVersionState(db, id, versionId)
+    if (!version || !state) throw new HttpError(404, 'There is no such version')
+
+    const label = version.kind === 'daily' ? version.day! : `“${version.name}”`
+    await rooms.withRoom(id, (room) => {
+      // A safety net first: the current text, so this restore can be undone.
+      const backup = addCheckpoint(db, id, `Before restoring ${label}`, null, room.encodeState(), Date.now())
+      if (backup === 'all-pinned') {
+        throw new HttpError(409, 'Every saved version is pinned, so the current text cannot be kept; unpin one first')
+      }
+      room.restoreTextFiles(state)
+      room.signalInfoChanged()
+    })
+    sendJson(res, 200, { restored: versionId })
+  }
+
+  async function handleUpdateVersion(id: string, versionId: number, req: IncomingMessage, res: ServerResponse): Promise<void> {
+    requireOwnerOf(id, req)
+    const body = (await readJson(req)) as { pinned?: unknown }
+    if (typeof body?.pinned !== 'boolean') throw new HttpError(400, 'Say whether to pin it: { "pinned": true }')
+    if (!setPinned(db, id, versionId, body.pinned)) throw new HttpError(404, 'There is no such saved version')
+    await signalChanged(id)
+    sendJson(res, 200, { id: versionId, pinned: body.pinned })
+  }
+
+  async function handleDeleteVersion(id: string, versionId: number, req: IncomingMessage, res: ServerResponse): Promise<void> {
+    requireOwnerOf(id, req)
+    if (!deleteCheckpoint(db, id, versionId)) throw new HttpError(404, 'There is no such saved version')
+    await signalChanged(id)
+    sendJson(res, 200, { deleted: versionId })
+  }
+
   async function handleStatic(pathname: string, res: ServerResponse): Promise<void> {
     const root = path.resolve(options.staticDir!)
     let file = path.resolve(root, `.${decodeURIComponent(pathname)}`)
@@ -423,7 +529,17 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
     if (settings && req.method === 'PATCH') {
       return sendResult(res, await handleUpdateSettings(ownerContext(settings[1], req), settings[1]))
     }
-    if (doc || owners || owner || settings) {
+
+    const versions = VERSIONS_ROUTE.exec(pathname)
+    if (versions && req.method === 'GET') return handleListVersions(versions[1], req, res)
+    if (versions && req.method === 'POST') return handleSaveCheckpoint(versions[1], req, res)
+    const version = VERSION_ROUTE.exec(pathname)
+    if (version && req.method === 'PATCH') return handleUpdateVersion(version[1], Number(version[2]), req, res)
+    if (version && req.method === 'DELETE') return handleDeleteVersion(version[1], Number(version[2]), req, res)
+    const restore = RESTORE_ROUTE.exec(pathname)
+    if (restore && req.method === 'POST') return handleRestore(restore[1], Number(restore[2]), req, res)
+
+    if (doc || owners || owner || settings || versions || version || restore) {
       sendJson(res, 405, { error: 'Method not allowed' })
       return
     }
@@ -495,6 +611,7 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
       for (const res of eventStreams) res.end()
       for (const ws of wss.clients) ws.terminate()
       await rooms.close()
+      dailySaver.flushAll()
       compiler.close()
       db.close()
       wss.close()

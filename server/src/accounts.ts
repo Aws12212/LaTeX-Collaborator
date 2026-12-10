@@ -42,14 +42,14 @@ function toAccount(row: AccountRow): Account {
  * whitespace collapsed, at most 32 characters. Returns null if nothing usable
  * is left.
  */
-export function normalizeDisplayName(input: unknown): string | null {
+export function normalizeDisplayName(input: unknown, maxLength = MAX_NAME_LENGTH): string | null {
   if (typeof input !== 'string') return null
   const name = input
     .replace(/[\p{Cc}\p{Cf}]/gu, '') // invisible and control characters
     .replace(/\s+/g, ' ')
     .trim()
   if (name.length === 0) return null
-  return [...name].slice(0, MAX_NAME_LENGTH).join('').trim()
+  return [...name].slice(0, maxLength).join('').trim()
 }
 
 export class AccountStore {

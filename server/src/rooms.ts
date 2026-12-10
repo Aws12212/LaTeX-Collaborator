@@ -14,6 +14,8 @@ export interface RoomManagerOptions {
   onJoin?: (room: Room) => void
   /** Called after a room has been saved and dropped from memory. */
   onEvict?: (id: string) => void
+  /** Called after a room's state has been written to disk. */
+  onSaved?: (id: string, state: Uint8Array) => void
 }
 
 export class RoomManager {
@@ -134,7 +136,9 @@ export class RoomManager {
     clearTimeout(this.saveTimers.get(room))
     this.saveTimers.delete(room)
     if (room.closed) return
-    await this.store.save(room.id, room.encodeState())
+    const state = room.encodeState()
+    await this.store.save(room.id, state)
+    this.options.onSaved?.(room.id, state)
   }
 
   private async evict(room: Room): Promise<void> {

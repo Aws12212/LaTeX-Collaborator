@@ -5,6 +5,7 @@ import { type CompileStatus, useCompileStatus } from './compileStatus'
 import { useDocInfo } from './docInfo'
 import { Editor, type Jump } from './Editor'
 import { Files } from './Files'
+import { History } from './History'
 import { loadColor } from './identity'
 import { People } from './People'
 import { Preview } from './Preview'
@@ -120,6 +121,7 @@ export function App({ docId, initialAccount }: { docId: string; initialAccount: 
   const [jump, setJump] = useState<Jump | null>(null)
   const [copied, setCopied] = useState(false)
   const [showPeople, setShowPeople] = useState(false)
+  const [showHistory, setShowHistory] = useState(false)
 
   useEffect(() => {
     session?.setUser({ accountId: account.id, name: name.trim() || account.displayName, color })
@@ -197,6 +199,9 @@ export function App({ docId, initialAccount }: { docId: string; initialAccount: 
               if (!name.trim()) resetName()
             }}
           />
+          <button className="button" disabled={!session} onClick={() => setShowHistory(true)}>
+            History
+          </button>
           <button className="button" onClick={() => setShowPeople(true)}>
             {info?.youAreOwner ? 'People · owner' : 'People'}
           </button>
@@ -233,6 +238,9 @@ export function App({ docId, initialAccount }: { docId: string; initialAccount: 
           onChanged={refreshInfo}
           onClose={() => setShowPeople(false)}
         />
+      )}
+      {showHistory && session && (
+        <History docId={docId} session={session} onClose={() => setShowHistory(false)} />
       )}
     </div>
   )

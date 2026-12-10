@@ -59,6 +59,15 @@ browser ── GET /api/docs/:doc/pdf ──────▶ latest PDF (kept in 
   file access, which stops a document reading or writing anything outside its
   own folder, such as other people's documents. MiKTeX ignores that last
   setting, so use TeX Live anywhere the server is public.
+- **Version history.** Documents with owners keep the last state of each of
+  their last 7 days with edits, plus up to 20 named checkpoints (pinned ones
+  are never removed automatically), in SQLite. A day is decided in the
+  document's time zone. Restoring is an edit going forward, not a rewind: the
+  current files are changed to the old contents, which syncs to everyone, and
+  the text from just before is saved first so a restore can be undone.
+- **Time zones.** Picked by typing a city or country. Countries come from the
+  IANA time zone database's `zone.tab` (public domain), turned into
+  `web/src/timeZoneCountries.ts` by `scripts/generate-time-zones.mjs`.
 - **Deployment.** The server runs in a container (`Dockerfile`) with TeX Live,
   as an unprivileged user, on one machine with a persistent volume for data.
   CI builds the image, runs the test suite inside it against real TeX Live,

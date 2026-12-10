@@ -43,6 +43,25 @@ function toUint8Array(data: RawData): Uint8Array {
   return data
 }
 
+/**
+ * Changes `text` to read `wanted`, touching only the part that differs, so
+ * collaborators' cursors outside that part stay where they are.
+ */
+function replaceText(text: Y.Text, wanted: string): void {
+  const current = text.toString()
+  if (current === wanted) return
+  let start = 0
+  while (start < current.length && start < wanted.length && current[start] === wanted[start]) start++
+  let endCurrent = current.length
+  let endWanted = wanted.length
+  while (endCurrent > start && endWanted > start && current[endCurrent - 1] === wanted[endWanted - 1]) {
+    endCurrent--
+    endWanted--
+  }
+  if (endCurrent > start) text.delete(start, endCurrent - start)
+  if (endWanted > start) text.insert(start, wanted.slice(start, endWanted))
+}
+
 export class Room {
   readonly id: string
   readonly doc: Y.Doc
@@ -127,6 +146,37 @@ export class Room {
 
   deleteAsset(path: string): void {
     this.doc.getMap<AssetInfo>(ASSETS_KEY).delete(path)
+  }
+
+  /**
+   * Makes the text files match an earlier saved state.
+   *
+   * This is an edit going forward, not a rewind: loading the old state into
+   * the document would not work, because every browser still holds the newer
+   * edits and merging would bring them straight back. Instead the current
+   * files are changed to the old contents, and that change syncs to everyone
+   * like any other edit. Uploaded figures are not part of it.
+   */
+  restoreTextFiles(savedState: Uint8Array): void {
+    const old = new Y.Doc()
+    try {
+      Y.applyUpdate(old, savedState)
+      const oldFiles = old.getMap<unknown>(FILES_KEY)
+      const live = this.doc.getMap<unknown>(FILES_KEY)
+      this.doc.transact(() => {
+        for (const path of [...live.keys()]) {
+          if (!(oldFiles.get(path) instanceof Y.Text)) live.delete(path)
+        }
+        oldFiles.forEach((value, path) => {
+          if (!(value instanceof Y.Text)) return
+          const current = live.get(path)
+          if (current instanceof Y.Text) replaceText(current, value.toString())
+          else live.set(path, new Y.Text(value.toString()))
+        })
+      })
+    } finally {
+      old.destroy()
+    }
   }
 
   /** Tells every connected browser to fetch the owners and settings again. */

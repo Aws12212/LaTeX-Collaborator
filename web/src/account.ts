@@ -90,6 +90,45 @@ export async function changeTimeZone(docId: string, timeZone: string): Promise<v
   await request('PATCH', `/api/docs/${docId}/settings`, { timeZone })
 }
 
+// --- Version history ---------------------------------------------------------
+
+/** Mirrors VersionSummary in server/src/versions.ts. */
+export interface Version {
+  id: number
+  kind: 'daily' | 'checkpoint'
+  day: string | null
+  name: string | null
+  createdBy: { id: string; displayName: string } | null
+  savedAt: number
+  pinned: boolean
+}
+
+export interface VersionList {
+  versions: Version[]
+  limits: { daily: number; checkpoints: number }
+  canManage: boolean
+}
+
+export async function fetchVersions(docId: string): Promise<VersionList> {
+  return request<VersionList>('GET', `/api/docs/${docId}/versions`)
+}
+
+export async function saveVersion(docId: string, name: string): Promise<{ id: number; removed: string | null }> {
+  return request('POST', `/api/docs/${docId}/versions`, { name })
+}
+
+export async function restoreVersion(docId: string, versionId: number): Promise<void> {
+  await request('POST', `/api/docs/${docId}/versions/${versionId}/restore`)
+}
+
+export async function pinVersion(docId: string, versionId: number, pinned: boolean): Promise<void> {
+  await request('PATCH', `/api/docs/${docId}/versions/${versionId}`, { pinned })
+}
+
+export async function deleteVersion(docId: string, versionId: number): Promise<void> {
+  await request('DELETE', `/api/docs/${docId}/versions/${versionId}`)
+}
+
 /** The browser's own time zone, e.g. "America/Toronto". */
 export function browserTimeZone(): string {
   return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'

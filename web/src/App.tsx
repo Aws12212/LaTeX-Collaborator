@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { MAIN_FILE } from '../../shared/project.ts'
 import { type Account, renameAccount } from './account'
+import { useAutoCompile } from './autoCompile'
 import { type CompileStatus, useCompileStatus } from './compileStatus'
 import { useDocInfo } from './docInfo'
 import { Editor, type Jump } from './Editor'
@@ -9,6 +10,7 @@ import { History } from './History'
 import { loadColor } from './identity'
 import { People } from './People'
 import { Preview } from './Preview'
+import { Switch } from './Switch'
 import {
   type ConnectionState,
   openSession,
@@ -116,6 +118,7 @@ export function App({ docId, initialAccount }: { docId: string; initialAccount: 
   const peers = usePeers(session)
   const files = useFiles(session)
   const compile = useCompileStatus(docId, connection === 'connected')
+  const autoCompile = useAutoCompile(compile)
   const { info, refresh: refreshInfo } = useDocInfo(docId, session, connection === 'connected')
   const [activePath, setActivePath] = useState(MAIN_FILE)
   const [jump, setJump] = useState<Jump | null>(null)
@@ -167,14 +170,41 @@ export function App({ docId, initialAccount }: { docId: string; initialAccount: 
         </div>
 
         <div className="topbar-right">
-          <span className={`pill pill-${compile.status.state}`}>{compileLabel(compile.status)}</span>
-          <button
-            className="button"
-            disabled={compile.status.state === 'unavailable' || compile.status.state === 'compiling'}
-            onClick={() => void fetch(`/api/docs/${docId}/compile`, { method: 'POST' })}
-          >
-            Recompile
-          </button>
+          <Switch
+            label="Auto-compile"
+            title="Off: your preview stays put until you update it. Others are not affected."
+            checked={autoCompile.enabled}
+            onChange={autoCompile.setEnabled}
+          />
+          {autoCompile.enabled ? (
+            <>
+              <span className={`pill pill-${compile.status.state}`}>{compileLabel(compile.status)}</span>
+              <button
+                className="button"
+                disabled={compile.status.state === 'unavailable' || compile.status.state === 'compiling'}
+                onClick={() => void fetch(`/api/docs/${docId}/compile`, { method: 'POST' })}
+              >
+                Recompile
+              </button>
+            </>
+          ) : (
+            <>
+              <span className="pill">
+                {autoCompile.waiting
+                  ? 'Compiling…'
+                  : autoCompile.updateAvailable
+                    ? 'Newer version ready'
+                    : 'Preview up to date'}
+              </span>
+              <button
+                className={autoCompile.updateAvailable ? 'button button-primary' : 'button'}
+                disabled={!autoCompile.updateAvailable || autoCompile.waiting}
+                onClick={autoCompile.updateNow}
+              >
+                Update preview
+              </button>
+            </>
+          )}
 
           <ul className="peers" aria-label="People in this document">
             {peers.map((peer) => (
@@ -225,7 +255,7 @@ export function App({ docId, initialAccount }: { docId: string; initialAccount: 
           )}
         </section>
         <section className="pane pane-preview" aria-label="Preview">
-          <Preview docId={docId} compile={compile} onJump={onJump} />
+          <Preview docId={docId} compile={autoCompile.shown} onJump={onJump} />
         </section>
       </main>
 

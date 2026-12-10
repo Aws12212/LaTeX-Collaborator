@@ -73,6 +73,42 @@ browser ── GET /api/docs/:doc/pdf ──────▶ latest PDF (kept in 
   CI builds the image, runs the test suite inside it against real TeX Live,
   and checks the built server starts.
 
+## Performance
+
+Measured on 9 December 2026 against the live server (Fly.io, Toronto: one
+shared CPU, 512 MB of memory), from a PC in Canada about 65 ms away (TCP
+connect time). The benchmarks are in `bench/` and can be pointed at any
+server.
+
+**Sync speed.** Every editor makes an edit every half second for 15 seconds,
+and every other editor records when each edit arrives
+(`node bench/sync.mjs https://collab-tex.fly.dev 2 10 25 50`):
+
+| Editors at once | Edits per second | Delivered | Median | p95 | p99 |
+|---|---|---|---|---|---|
+| 2 | 4 | 57 / 57 | 81 ms | 101 ms | 102 ms |
+| 10 | 19 | 2,556 / 2,556 | 80 ms | 86 ms | 102 ms |
+| 25 | 47 | 17,040 / 17,040 | 81 ms | 93 ms | 105 ms |
+| 50 | 94 | 69,188 / 69,188 | 91 ms | 153 ms | 188 ms |
+
+Every edit reached every other editor, and all copies of the document ended up
+identical. About 65 ms of each delay is the network; the server adds roughly
+15 ms up to 25 editors. Past 50 editors the test PC itself could no longer keep
+up (each simulated editor applies everyone else's edits), so those runs measure
+the test rather than the server and are not reported.
+
+**Compile time** for the 39-page Beamer talk this project was first used for
+(`node bench/compile.mjs https://collab-tex.fly.dev <folder> main.tex 5`):
+
+| Project | First compile | After an edit: pdflatex | After an edit: edit to new PDF |
+|---|---|---|---|
+| 39 pages, 25 PDF figures | 5.8 s | 2.65 s | 3.4 s |
+| 38 pages, 22 TikZ figures | 7.2 s | 3.8 s | 4.6 s |
+
+"Edit to new PDF" adds the 0.7 s the server waits for typing to pause, and the
+network. The first compile is slower because, without auxiliary files yet,
+pdflatex runs twice to settle the slide navigation.
+
 ## Deploying to Fly.io
 
 One-time setup, with the [`fly` command-line tool](https://fly.io/docs/flyctl/install/)

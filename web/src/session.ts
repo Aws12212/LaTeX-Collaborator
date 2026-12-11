@@ -12,7 +12,10 @@ import {
   MAIN_FILE,
   META_KEY,
 } from '../../shared/project.ts'
+import { LOCKED_CLOSE_CODE, REMOVED_CLOSE_CODE } from '../../shared/access.ts'
 import type { Identity } from './identity'
+
+export type AccessLost = 'removed' | 'locked'
 
 export type ConnectionState = 'connecting' | 'connected' | 'disconnected'
 
@@ -47,6 +50,11 @@ export interface Session {
   deleteFile(file: ProjectFile): Promise<void>
   /** Calls `listener` whenever files are added or removed. Returns an unsubscribe function. */
   onFilesChange(listener: () => void): () => void
+  /**
+   * Calls `listener` if the server shuts you out: an owner removed you, or
+   * locked the document. Reconnecting stops, since it would only fail again.
+   */
+  onAccessLost(listener: (reason: AccessLost) => void): () => void
   /** Calls `listener` when the server says the owners or settings changed. */
   onInfoChange(listener: () => void): () => void
   setUser(identity: Identity): void
@@ -69,6 +77,15 @@ export function openSession(docId: string): Session {
     // Tabs in one browser could also sync directly with each other; turn that
     // off so every edit takes the same path, through the server.
     disableBc: true,
+  })
+  let accessLost: AccessLost | null = null
+  const accessListeners = new Set<(reason: AccessLost) => void>()
+  provider.on('connection-close', (event) => {
+    const reason = event?.code === REMOVED_CLOSE_CODE ? 'removed' : event?.code === LOCKED_CLOSE_CODE ? 'locked' : null
+    if (!reason) return // a network problem: y-websocket reconnects by itself
+    accessLost = reason
+    provider.disconnect()
+    for (const listener of accessListeners) listener(reason)
   })
   const assetUrl = (path: string) =>
     `/api/docs/${docId}/assets/${path.split('/').map(encodeURIComponent).join('/')}`
@@ -123,6 +140,11 @@ export function openSession(docId: string): Session {
         files.unobserve(listener)
         assets.unobserve(listener)
       }
+    },
+    onAccessLost(listener) {
+      if (accessLost) listener(accessLost)
+      accessListeners.add(listener)
+      return () => accessListeners.delete(listener)
     },
     onInfoChange(listener) {
       const meta = ydoc.getMap(META_KEY)

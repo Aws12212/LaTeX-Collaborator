@@ -81,6 +81,14 @@ browser ── GET /api/docs/:doc/pdf ──────▶ latest PDF (kept in 
   password, and is rate-limited per address and per email. Confirmation and
   reset links are single-use tokens (stored hashed) and are built from the
   configured `PUBLIC_URL`, never from the request's Host header.
+- **Removing people.** Anyone with the link can open a document, unless an
+  owner removes them or locks it (`server/src/members.ts`). A removed account
+  is disconnected at once (a WebSocket close code tells the browser why, so
+  it stops reconnecting) and refused everywhere after, by HTTP and WebSocket
+  alike. A locked document opens only for people who joined before or whom an
+  owner let in by ID, which also stops a removed guest coming back as a new
+  one. The server checks that each person's presence names their own
+  account, so nobody can pose as someone else to get them removed.
 - **Time zones.** Picked by typing a city or country. Countries come from the
   IANA time zone database's `zone.tab` (public domain), turned into
   `web/src/timeZoneCountries.ts` by `scripts/generate-time-zones.mjs`.
@@ -156,8 +164,8 @@ Until you verify a domain with Resend, it only delivers to your own address.
 
 ## Not done yet
 
-- **Permissions.** Anyone with a document's link can edit it; owners control
-  only the document's settings and history.
+- **Read-only access.** Everyone who can open a document can edit it; there
+  is no "view only" role yet.
 - **File management.** Files can be added and deleted but not renamed or
   moved, and figures cannot be previewed on their own.
 - **Extra fonts.** The image leaves out `texlive-fonts-extra` to stay small,

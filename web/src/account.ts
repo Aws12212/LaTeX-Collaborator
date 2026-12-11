@@ -18,6 +18,10 @@ export interface Owner {
 /** Mirrors handleDocumentInfo in server/src/app.ts. */
 export interface DocInfo {
   id: string
+  /** Whether you may open it: 'removed' by an owner, or 'locked' to non-members. */
+  access: 'open' | 'removed' | 'locked'
+  /** Locked documents open only for their members. */
+  locked: boolean
   hasOwners: boolean
   timeZone: string | null
   owners: Owner[]
@@ -111,6 +115,40 @@ export async function fetchDocInfo(docId: string): Promise<DocInfo> {
 }
 
 // The three owner-only endpoints you are writing in server/src/owners.ts.
+
+// --- Members: removing people, locking, letting people in -------------------
+
+export interface Member {
+  id: string
+  displayName: string
+  isOwner: boolean
+  joinedAt: number
+  lastSeenAt: number | null
+  blocked: boolean
+}
+
+export async function fetchMembers(docId: string): Promise<{ members: Member[]; locked: boolean }> {
+  return request('GET', `/api/docs/${docId}/members`)
+}
+
+/** Removes someone: they are disconnected now and cannot come back until let in. */
+export async function removeMember(docId: string, accountId: string): Promise<void> {
+  await request('POST', `/api/docs/${docId}/members/${accountId}/block`)
+}
+
+/** Lets a removed person back in. */
+export async function unblockMember(docId: string, accountId: string): Promise<void> {
+  await request('DELETE', `/api/docs/${docId}/members/${accountId}/block`)
+}
+
+/** Lets someone into a locked document by their account ID. */
+export async function letInMember(docId: string, accountId: string): Promise<void> {
+  await request('POST', `/api/docs/${docId}/members`, { accountId })
+}
+
+export async function setLocked(docId: string, locked: boolean): Promise<void> {
+  await request('PATCH', `/api/docs/${docId}/access`, { locked })
+}
 
 export async function makeOwner(docId: string, accountId: string): Promise<void> {
   await request('POST', `/api/docs/${docId}/owners`, { accountId })

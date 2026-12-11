@@ -179,10 +179,12 @@ describe('documents with owners', () => {
     const info = await api(url, 'GET', `/api/docs/${created.body.id}`, { as: alice })
     expect(info.body).toEqual({
       id: created.body.id,
+      access: 'open',
       hasOwners: true,
       timeZone: 'America/Toronto',
       owners: [{ id: alice.account.id, displayName: 'Alice' }],
       youAreOwner: true,
+      locked: false,
     })
   })
 

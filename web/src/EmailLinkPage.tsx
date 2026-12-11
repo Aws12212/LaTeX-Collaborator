@@ -1,13 +1,14 @@
 import { type FormEvent, useEffect, useState } from 'react'
 import { resetPassword, verifyEmail } from './account'
 
-// The pages that links in emails open: /verify?token=… and /reset?token=…
+// The pages that links in emails open: /verify?token=… and /reset?token=…,
+// and the centred card they (and the "no access" page) are drawn in.
 
 function message(err: unknown): string {
   return err instanceof Error ? err.message : String(err)
 }
 
-function Card({ title, children }: { title: string; children: React.ReactNode }) {
+export function Card({ title, children }: { title: string; children: React.ReactNode }) {
   return (
     <main className="standalone">
       <div className="standalone-card">

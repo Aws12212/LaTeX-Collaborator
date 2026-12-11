@@ -93,6 +93,28 @@ const MIGRATIONS: string[] = [
   );
   CREATE INDEX edits_by_document ON edits (document_id, kind, client, clock);
   `,
+
+  // 4: members, removing people, and locking documents
+  `
+  -- Everyone who has opened a document (or been let in by an owner). A row
+  -- with blocked_at set is someone an owner removed: they cannot open it.
+  CREATE TABLE document_members (
+    document_id   TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+    account_id    TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    joined_at     INTEGER NOT NULL,
+    last_seen_at  INTEGER,                    -- null: let in, never opened it
+    blocked_at    INTEGER,
+    blocked_by    TEXT REFERENCES accounts(id),
+    PRIMARY KEY (document_id, account_id)
+  );
+
+  -- A locked document opens only for its members.
+  ALTER TABLE documents ADD COLUMN locked INTEGER NOT NULL DEFAULT 0;
+
+  -- Existing owners are members.
+  INSERT INTO document_members (document_id, account_id, joined_at)
+    SELECT document_id, account_id, CAST(strftime('%s', 'now') AS INTEGER) * 1000 FROM document_owners;
+  `,
 ]
 
 export type Database = DatabaseSync

@@ -1,8 +1,9 @@
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
-import { browserTimeZone, createDocument, ensureAccount } from './account'
+import { browserTimeZone, createDocument, ensureAccount, fetchDocInfo } from './account'
 import { App } from './App'
 import { ResetPage, VerifyPage } from './EmailLinkPage'
+import { NoAccessPage } from './NoAccessPage'
 import { legacyName } from './identity'
 import './styles.css'
 
@@ -33,6 +34,16 @@ async function start() {
     // The server creates the document, so it can record you as its owner.
     const id = await createDocument(browserTimeZone())
     location.replace(`/d/${id}`)
+    return
+  }
+  // Removed, or locked out: say so instead of opening an editor that cannot connect.
+  const { access } = await fetchDocInfo(match[1])
+  if (access !== 'open') {
+    createRoot(root).render(
+      <StrictMode>
+        <NoAccessPage reason={access} accountId={account.id} />
+      </StrictMode>,
+    )
     return
   }
   createRoot(root).render(

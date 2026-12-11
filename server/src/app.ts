@@ -31,6 +31,11 @@
 //   POST /api/docs/:docId/versions/:id/restore     restore a version
 //   PATCH /api/docs/:docId/versions/:id            pin or unpin (owners)
 //   DELETE /api/docs/:docId/versions/:id           delete a checkpoint (owners)
+//   GET  /api/docs/:docId/members                  everyone who joined (owners)
+//   POST /api/docs/:docId/members                  let someone in by ID (owners)
+//   POST /api/docs/:docId/members/:id/block        remove someone (owners)
+//   DELETE /api/docs/:docId/members/:id/block      let them back in (owners)
+//   PATCH /api/docs/:docId/access                  lock or unlock (owners)
 //
 //   GET  /api/health
 //   GET  /*                          the built web app, when `staticDir` is set
@@ -48,6 +53,7 @@ import {
 } from '../../shared/project.ts'
 import { type Account, AccountStore, normalizeDisplayName, normalizeEmail } from './accounts.ts'
 import { AssetLimitError, AssetStore } from './assets.ts'
+import { LOCKED_CLOSE_CODE, REMOVED_CLOSE_CODE } from '../../shared/access.ts'
 import { AttributionStore } from './attribution.ts'
 import { diffVersions } from './changes.ts'
 import { Compiler, type CompilerOptions } from './compiler.ts'
@@ -66,6 +72,7 @@ import {
 } from './http.ts'
 import { DailySaver } from './history.ts'
 import { LogMailer, type Mailer } from './mailer.ts'
+import { accessOf, block, isLocked, letIn, listMembers, recordVisit, setLocked } from './members.ts'
 import { hashPassword, passwordProblem, verifyAgainstNothing, verifyPassword } from './passwords.ts'
 import { detectLatex, type LatexEngine, type ProjectSnapshot } from './latex.ts'
 import {
@@ -133,6 +140,9 @@ const SETTINGS_ROUTE = new RegExp(`^/api/docs/(${DOC_ID})/settings$`)
 const VERSIONS_ROUTE = new RegExp(`^/api/docs/(${DOC_ID})/versions$`)
 const VERSION_ROUTE = new RegExp(`^/api/docs/(${DOC_ID})/versions/(\\d{1,15})$`)
 const RESTORE_ROUTE = new RegExp(`^/api/docs/(${DOC_ID})/versions/(\\d{1,15})/restore$`)
+const MEMBERS_ROUTE = new RegExp(`^/api/docs/(${DOC_ID})/members$`)
+const BLOCK_ROUTE = new RegExp(`^/api/docs/(${DOC_ID})/members/([a-z0-9]{1,64})/block$`)
+const ACCESS_ROUTE = new RegExp(`^/api/docs/(${DOC_ID})/access$`)
 const CHANGES_ROUTE = new RegExp(`^/api/docs/(${DOC_ID})/versions/(\\d{1,15})/changes$`)
 const MAX_CHECKPOINT_NAME = 60
 const MAX_MESSAGE_BYTES = 4 * 1024 * 1024
@@ -225,7 +235,8 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
       }))
   }
 
-  const eventStreams = new Set<ServerResponse>()
+  /** Open compile-status streams, and whose they are (so a removed person's can be ended). */
+  const eventStreams = new Map<ServerResponse, { docId: string; accountId: string | null }>()
 
   function handleEvents(id: string, req: IncomingMessage, res: ServerResponse): void {
     res.writeHead(200, {
@@ -234,7 +245,7 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
       Connection: 'keep-alive',
       'X-Accel-Buffering': 'no',
     })
-    eventStreams.add(res)
+    eventStreams.set(res, { docId: id, accountId: callerOf(req)?.id ?? null })
     const unsubscribe = compiler.subscribe(id, (status) => {
       res.write(`data: ${JSON.stringify(status)}\n\n`)
     })
@@ -536,16 +547,84 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
 
   function handleDocumentInfo(id: string, req: IncomingMessage, res: ServerResponse): void {
     const document = documents.get(id)
-    const owners = document ? documents.listOwners(id) : []
     const caller = callerOf(req)
+    const access = accessOf(db, id, caller?.id ?? null)
+    if (access !== 'open') {
+      // Say only why they cannot come in, nothing about the document.
+      sendJson(res, 200, { id, access, hasOwners: true, timeZone: null, owners: [], youAreOwner: false, locked: false })
+      return
+    }
+    const owners = document ? documents.listOwners(id) : []
     sendJson(res, 200, {
       id,
+      access,
       // False for documents opened by link before accounts existed.
       hasOwners: document !== null,
       timeZone: document?.timeZone ?? null,
       owners,
       youAreOwner: caller !== null && owners.some((owner) => owner.id === caller.id),
+      locked: isLocked(db, id),
     })
+  }
+
+  // --- Who may open a document (members.ts) -----------------------------------
+
+  /** Throws 403 unless the caller may open the document. */
+  function requireAccess(id: string, req: IncomingMessage): void {
+    const access = accessOf(db, id, callerOf(req)?.id ?? null)
+    if (access === 'removed') throw new HttpError(403, 'An owner removed you from this document')
+    if (access === 'locked') throw new HttpError(403, 'This document is locked; ask an owner to let you in')
+  }
+
+  /** Disconnects an account from a document right now: its editor and its status stream. */
+  function kickOut(id: string, accountId: string, code: number, reason: string): void {
+    if (rooms.isLoaded(id)) void rooms.withRoom(id, (room) => room.kick(accountId, code, reason))
+    for (const [res, stream] of eventStreams) {
+      if (stream.docId === id && stream.accountId === accountId) res.end()
+    }
+  }
+
+  function handleListMembers(id: string, req: IncomingMessage, res: ServerResponse): void {
+    requireOwnerOf(id, req)
+    sendJson(res, 200, { members: listMembers(db, id), locked: isLocked(db, id) })
+  }
+
+  // Lets someone in by account ID: for a locked document, or after removing them.
+  async function handleLetIn(id: string, req: IncomingMessage, res: ServerResponse): Promise<void> {
+    requireOwnerOf(id, req)
+    const body = (await readJson(req)) as { accountId?: unknown }
+    const accountId = typeof body?.accountId === 'string' ? body.accountId.trim().toLowerCase() : ''
+    if (!accounts.get(accountId)) throw new HttpError(400, 'There is no account with that ID')
+    letIn(db, id, accountId)
+    await signalChanged(id)
+    sendJson(res, 200, { members: listMembers(db, id) })
+  }
+
+  async function handleBlock(id: string, accountId: string, req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const caller = requireOwnerOf(id, req)
+    if (!accounts.get(accountId)) throw new HttpError(404, 'There is no account with that ID')
+    if (block(db, id, accountId, caller.id) === 'owner') {
+      throw new HttpError(409, 'Owners cannot be removed; take away their ownership first')
+    }
+    kickOut(id, accountId, REMOVED_CLOSE_CODE, 'removed by an owner')
+    await signalChanged(id)
+    sendJson(res, 200, { members: listMembers(db, id) })
+  }
+
+  async function handleUnblock(id: string, accountId: string, req: IncomingMessage, res: ServerResponse): Promise<void> {
+    requireOwnerOf(id, req)
+    letIn(db, id, accountId)
+    await signalChanged(id)
+    sendJson(res, 200, { members: listMembers(db, id) })
+  }
+
+  async function handleSetAccess(id: string, req: IncomingMessage, res: ServerResponse): Promise<void> {
+    requireOwnerOf(id, req)
+    const body = (await readJson(req)) as { locked?: unknown }
+    if (typeof body?.locked !== 'boolean') throw new HttpError(400, 'Say whether the document is locked')
+    setLocked(db, id, body.locked)
+    await signalChanged(id)
+    sendJson(res, 200, { locked: body.locked })
   }
 
   function ownerContext(id: string, req: IncomingMessage): OwnerRouteContext {
@@ -569,6 +648,7 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
   function requireHistory(id: string, req: IncomingMessage): Account {
     const caller = requireCaller(req)
     if (!documents.get(id)) throw new HttpError(404, 'This document has no version history')
+    requireAccess(id, req)
     return caller
   }
 
@@ -746,7 +826,16 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
       return handleChanges(changesMatch[1], Number(changesMatch[2]), req, res)
     }
 
-    if (doc || owners || owner || settings || versions || version || restore) {
+    const members = MEMBERS_ROUTE.exec(pathname)
+    if (members && req.method === 'GET') return handleListMembers(members[1], req, res)
+    if (members && req.method === 'POST') return handleLetIn(members[1], req, res)
+    const blockMatch = BLOCK_ROUTE.exec(pathname)
+    if (blockMatch && req.method === 'POST') return handleBlock(blockMatch[1], blockMatch[2], req, res)
+    if (blockMatch && req.method === 'DELETE') return handleUnblock(blockMatch[1], blockMatch[2], req, res)
+    const accessMatch = ACCESS_ROUTE.exec(pathname)
+    if (accessMatch && req.method === 'PATCH') return handleSetAccess(accessMatch[1], req, res)
+
+    if (doc || owners || owner || settings || versions || version || restore || members || blockMatch || accessMatch) {
       sendJson(res, 405, { error: 'Method not allowed' })
       return
     }
@@ -754,6 +843,7 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
     const api = API_ROUTE.exec(pathname)
     if (api) {
       const [, id, action] = api
+      requireAccess(id, req)
       if (action === 'events' && req.method === 'GET') return handleEvents(id, req, res)
       if (action === 'pdf' && req.method === 'GET') return handlePdf(id, res)
       if (action === 'compile' && req.method === 'POST') return handleCompile(id, res)
@@ -764,6 +854,7 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
     const asset = ASSET_ROUTE.exec(pathname)
     if (asset) {
       const [, id, encodedPath] = asset
+      requireAccess(id, req)
       if (req.method === 'PUT') return handleAssetUpload(id, encodedPath, req, res)
       if (req.method === 'DELETE') return handleAssetDelete(id, encodedPath, res)
       sendJson(res, 405, { error: 'Method not allowed' })
@@ -800,10 +891,17 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
     }
     // The browser sends its cookie with the WebSocket request too, so we know
     // whose edits arrive on this connection.
+    const docId = match[1]
     const accountId = callerOf(req)?.id ?? null
+    const access = accessOf(db, docId, accountId)
     wss.handleUpgrade(req, socket, head, (ws) => {
-      rooms.join(match[1], ws, accountId).catch((err) => {
-        console.error(`[ws] could not join ${match[1]}:`, err)
+      // Refused after the upgrade, not before: only then can the browser read
+      // the close code and say why, instead of retrying forever.
+      if (access === 'removed') return ws.close(REMOVED_CLOSE_CODE, 'removed by an owner')
+      if (access === 'locked') return ws.close(LOCKED_CLOSE_CODE, 'document locked')
+      if (accountId) recordVisit(db, docId, accountId)
+      rooms.join(docId, ws, accountId).catch((err) => {
+        console.error(`[ws] could not join ${docId}:`, err)
         ws.close(1011, 'could not open document')
       })
     })
@@ -818,7 +916,7 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
     port: (server.address() as AddressInfo).port,
     latexAvailable: compiler.available,
     async close() {
-      for (const res of eventStreams) res.end()
+      for (const res of eventStreams.keys()) res.end()
       for (const ws of wss.clients) ws.terminate()
       await rooms.close()
       attribution.flushAll()

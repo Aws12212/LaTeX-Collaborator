@@ -67,6 +67,28 @@ function replaceText(text: Y.Text, wanted: string): void {
  * The origin of a change the server makes itself on someone's behalf, such
  * as a restore, so it is attributed to them.
  */
+/**
+ * Whether a presence (awareness) update only ever names `accountId` as the
+ * user. Its format, from y-protocols: a count, then for each client its ID,
+ * a clock and its state as JSON (`null` when the client leaves).
+ */
+export function claimsOnlyAccount(update: Uint8Array, accountId: string | null): boolean {
+  try {
+    const decoder = decoding.createDecoder(update)
+    const count = decoding.readVarUint(decoder)
+    for (let i = 0; i < count; i++) {
+      decoding.readVarUint(decoder) // client ID
+      decoding.readVarUint(decoder) // clock
+      const state = JSON.parse(decoding.readVarString(decoder)) as { user?: { accountId?: unknown } } | null
+      const claimed = state?.user?.accountId
+      if (claimed !== undefined && claimed !== null && claimed !== accountId) return false
+    }
+    return true
+  } catch {
+    return false // not a well-formed update
+  }
+}
+
 export class OnBehalfOf {
   readonly accountId: string
 
@@ -290,6 +312,19 @@ export class Room {
     }
   }
 
+  /**
+   * Disconnects every socket of one account, telling the browser why with a
+   * close code. Returns how many were closed.
+   */
+  kick(accountId: string, code: number, reason: string): number {
+    const sockets = [...this.accounts].filter(([, account]) => account === accountId).map(([ws]) => ws)
+    for (const ws of sockets) {
+      ws.close(code, reason) // first, so the browser receives the code
+      this.disconnect(ws)
+    }
+    return sockets.length
+  }
+
   /** Drops every socket and releases the document. */
   close(): void {
     this.closed = true
@@ -316,11 +351,14 @@ export class Room {
         break
       }
       case MESSAGE_AWARENESS: {
-        awarenessProtocol.applyAwarenessUpdate(
-          this.awareness,
-          decoding.readVarUint8Array(decoder),
-          ws,
-        )
+        const update = decoding.readVarUint8Array(decoder)
+        // Presence says who each person is, and owners pick whom to remove
+        // from it, so nobody may claim to be a different account.
+        if (!claimsOnlyAccount(update, this.accounts.get(ws) ?? null)) {
+          console.warn(`[room ${this.id}] presence claimed another account; ignored`)
+          break
+        }
+        awarenessProtocol.applyAwarenessUpdate(this.awareness, update, ws)
         break
       }
       case MESSAGE_QUERY_AWARENESS: {

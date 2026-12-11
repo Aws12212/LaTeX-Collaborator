@@ -10,9 +10,11 @@ import { Files } from './Files'
 import { History } from './History'
 import { Icon } from './Icon'
 import { loadColor } from './identity'
+import { NoAccessPage } from './NoAccessPage'
 import { People } from './People'
 import { Preview } from './Preview'
 import {
+  type AccessLost,
   type ConnectionState,
   openSession,
   type Peer,
@@ -165,6 +167,10 @@ export function App({ docId, initialAccount }: { docId: string; initialAccount: 
   const [jump, setJump] = useState<Jump | null>(null)
   const [showShare, setShowShare] = useState(false)
   const [showHistory, setShowHistory] = useState(false)
+  const [accessLost, setAccessLost] = useState<AccessLost | null>(null)
+
+  // An owner removed you (or locked you out) while you had it open.
+  useEffect(() => session?.onAccessLost(setAccessLost), [session])
 
   useEffect(() => {
     session?.setUser({ accountId: account.id, name: name.trim() || account.displayName, color })
@@ -194,6 +200,8 @@ export function App({ docId, initialAccount }: { docId: string; initialAccount: 
   // `files` is in scope so this re-reads when a file is created or replaced.
   const activeText = files.length > 0 ? (session?.getText(activePath) ?? null) : null
   const pdfFileName = `${(title || 'document').replace(/[^\p{L}\p{N} _-]+/gu, '').trim() || 'document'}.pdf`
+
+  if (accessLost) return <NoAccessPage reason={accessLost} accountId={account.id} />
 
   return (
     <div className="app">
@@ -326,6 +334,7 @@ export function App({ docId, initialAccount }: { docId: string; initialAccount: 
           account={account}
           info={info}
           peers={peers}
+          session={session}
           onChanged={refreshInfo}
           onClose={() => setShowShare(false)}
         />

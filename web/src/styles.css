@@ -1260,3 +1260,52 @@ h3 {
   margin: 0;
   padding: 12px 20px 0;
 }
+
+/* ---------- Share dialog: people tabs ---------- */
+
+.tabs {
+  display: flex;
+  gap: 4px;
+  margin-bottom: 10px;
+  border-bottom: 1px solid var(--border);
+}
+.tab {
+  margin-bottom: -1px;
+  padding: 6px 10px;
+  border: none;
+  border-bottom: 2px solid transparent;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-weight: 500;
+  cursor: pointer;
+}
+.tab:hover {
+  color: var(--ink);
+}
+.tab-active {
+  border-bottom-color: var(--accent);
+  color: var(--ink);
+}
+.tab-count {
+  display: inline-block;
+  min-width: 18px;
+  margin-left: 4px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--hover);
+  color: var(--ink-2);
+  font-size: 11px;
+  line-height: 18px;
+  text-align: center;
+}
+.link-danger {
+  color: var(--danger);
+}
+.tag-danger {
+  background: var(--danger-bg);
+  color: var(--danger);
+}
+.member-removed .list-main {
+  color: var(--muted);
+}

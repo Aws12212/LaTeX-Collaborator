@@ -6,6 +6,8 @@ export interface Account {
   id: string
   displayName: string
   hasEmail: boolean
+  email: string | null
+  emailVerified: boolean
 }
 
 export interface Owner {
@@ -65,6 +67,38 @@ export async function fetchRecoveryCode(): Promise<string> {
 
 export async function signInWithCode(code: string): Promise<Account> {
   return (await request<{ account: Account }>('POST', '/api/session', { code })).account
+}
+
+/** Makes this browser forget the account. Its sign-in code still works. */
+export async function signOut(): Promise<void> {
+  await request('DELETE', '/api/session')
+}
+
+// --- Email and password ------------------------------------------------------
+
+/** Adds an email and password to this (guest) account. */
+export async function registerEmail(email: string, password: string): Promise<{ account: Account; emailSent: boolean }> {
+  return request('POST', '/api/account/register', { email, password })
+}
+
+export async function logIn(email: string, password: string): Promise<Account> {
+  return (await request<{ account: Account }>('POST', '/api/account/login', { email, password })).account
+}
+
+export async function verifyEmail(token: string): Promise<void> {
+  await request('POST', '/api/account/verify', { token })
+}
+
+export async function resendVerification(): Promise<void> {
+  await request('POST', '/api/account/resend-verification')
+}
+
+export async function forgotPassword(email: string): Promise<void> {
+  await request('POST', '/api/account/forgot-password', { email })
+}
+
+export async function resetPassword(token: string, password: string): Promise<void> {
+  await request('POST', '/api/account/reset-password', { token, password })
 }
 
 /** Creates a document owned by the signed-in account and returns its ID. */
@@ -127,6 +161,23 @@ export async function pinVersion(docId: string, versionId: number, pinned: boole
 
 export async function deleteVersion(docId: string, versionId: number): Promise<void> {
   await request('DELETE', `/api/docs/${docId}/versions/${versionId}`)
+}
+
+/** Mirrors Segment in server/src/changes.ts. */
+export type ChangeSegment =
+  | { type: 'same'; text: string }
+  | { type: 'added' | 'removed'; text: string; author: string | null }
+  | { type: 'skip'; lines: number }
+
+export interface VersionChanges {
+  /** The version these changes are measured from; null for the oldest. */
+  base: { id: number; kind: 'daily' | 'checkpoint'; day: string | null; name: string | null; savedAt: number } | null
+  authors: { id: string | null; name: string | null; added: number; removed: number }[]
+  files: { path: string; status: 'added' | 'removed' | 'changed'; segments: ChangeSegment[]; added: number; removed: number }[]
+}
+
+export async function fetchChanges(docId: string, versionId: number): Promise<VersionChanges> {
+  return request<VersionChanges>('GET', `/api/docs/${docId}/versions/${versionId}/changes`)
 }
 
 /** The browser's own time zone, e.g. "America/Toronto". */

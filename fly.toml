@@ -14,6 +14,8 @@ kill_timeout = '30s'
 [env]
   # Fly.io's proxy reports each visitor's real address; trust it for rate limits.
   TRUST_PROXY = 'fly'
+  # Used for links in emails (confirming an address, resetting a password).
+  PUBLIC_URL = 'https://collab-tex.fly.dev'
 
 [[mounts]]
   source = 'collab_tex_data'

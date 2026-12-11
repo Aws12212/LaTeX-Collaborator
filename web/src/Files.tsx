@@ -1,5 +1,6 @@
 import { type ChangeEvent, useEffect, useRef, useState } from 'react'
 import { fileKind, MAIN_FILE, normalizePath } from '../../shared/project.ts'
+import { Icon } from './Icon'
 import { describeImport, importFiles, isProjectFolder } from './importFiles'
 import type { ProjectFile, Session } from './session'
 
@@ -66,16 +67,47 @@ export function Files({ session, files, activePath, onOpen }: FilesProps) {
 
   return (
     <nav className="files" aria-label="Project files">
+      <div className="pane-header">
+        <span className="pane-title">Files</span>
+        <div className="toolbar">
+          <button className="button button-icon button-ghost" onClick={newFile} aria-label="New file" title="New file">
+            <Icon name="filePlus" />
+          </button>
+          <button
+            className="button button-icon button-ghost"
+            disabled={busy}
+            onClick={() => filesInput.current?.click()}
+            aria-label="Upload files"
+            title="Upload files (LaTeX sources and PDF, PNG or JPEG figures)"
+          >
+            <Icon name="upload" />
+          </button>
+          <button
+            className="button button-icon button-ghost"
+            disabled={busy}
+            onClick={() => folderInput.current?.click()}
+            aria-label="Upload a folder"
+            title="Upload a folder"
+          >
+            <Icon name="folderUp" />
+          </button>
+        </div>
+        <input ref={filesInput} type="file" multiple hidden onChange={(event) => void onPicked(event)} />
+        <input ref={folderInput} type="file" hidden onChange={(event) => void onPicked(event)} />
+      </div>
+
       <ul className="file-list">
         {files.map((file) => (
           <li key={file.path} className={file.path === activePath ? 'file file-active' : 'file'}>
             {file.kind === 'text' ? (
               <button className="file-name" onClick={() => onOpen(file.path)} title={file.path}>
-                {file.path}
+                <Icon name="file" size={14} />
+                <span className="file-path">{file.path}</span>
               </button>
             ) : (
               <span className="file-name file-asset" title={`${file.path} (figure)`}>
-                {file.path}
+                <Icon name="image" size={14} />
+                <span className="file-path">{file.path}</span>
               </span>
             )}
             {file.path !== MAIN_FILE && (
@@ -85,32 +117,19 @@ export function Files({ session, files, activePath, onOpen }: FilesProps) {
                 title="Delete"
                 onClick={() => void remove(file)}
               >
-                ×
+                <Icon name="close" size={12} />
               </button>
             )}
           </li>
         ))}
       </ul>
 
-      {notice && (
+      {busy && <p className="files-notice">Uploading…</p>}
+      {notice && !busy && (
         <p className="files-notice" role="status">
           {notice}
         </p>
       )}
-
-      <div className="files-actions">
-        <button className="button" onClick={newFile}>
-          New file
-        </button>
-        <button className="button" disabled={busy} onClick={() => filesInput.current?.click()}>
-          {busy ? 'Adding…' : 'Add files'}
-        </button>
-        <button className="button" disabled={busy} onClick={() => folderInput.current?.click()}>
-          Add folder
-        </button>
-        <input ref={filesInput} type="file" multiple hidden onChange={(event) => void onPicked(event)} />
-        <input ref={folderInput} type="file" hidden onChange={(event) => void onPicked(event)} />
-      </div>
     </nav>
   )
 }

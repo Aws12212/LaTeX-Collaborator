@@ -22,11 +22,20 @@ export function projectOf(main: string, extra: Record<string, string> = {}): Pro
   return { texts: new Map([[MAIN_FILE, main], ...Object.entries(extra)]), assets: [] }
 }
 
-/** A real client, speaking the same protocol the browser does. */
-export function connect(port: number, docId: string): TestClient {
+/**
+ * A real client, speaking the same protocol the browser does. With `cookie`
+ * it connects as that account, as a signed-in browser would.
+ */
+export function connect(port: number, docId: string, cookie?: string): TestClient {
   const doc = new Y.Doc()
+  // y-websocket creates the socket itself; this subclass adds the cookie header.
+  class WithCookie extends WebSocket {
+    constructor(url: string, protocols?: string | string[]) {
+      super(url, protocols, cookie ? { headers: { Cookie: cookie } } : undefined)
+    }
+  }
   const provider = new WebsocketProvider(`ws://127.0.0.1:${port}/ws`, docId, doc, {
-    WebSocketPolyfill: WebSocket as unknown as typeof globalThis.WebSocket,
+    WebSocketPolyfill: WithCookie as unknown as typeof globalThis.WebSocket,
     disableBc: true,
   })
   const files = doc.getMap<Y.Text>(FILES_KEY)

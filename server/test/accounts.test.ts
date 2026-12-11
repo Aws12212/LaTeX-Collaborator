@@ -88,6 +88,21 @@ describe('accounts', () => {
     expect((await api(url, 'GET', '/api/me/recovery-code')).status).toBe(401)
   })
 
+  it('signs out by making the browser forget the key, keeping the account', async () => {
+    const alice = await signUp(url, 'Alice')
+    const { code } = (await api(url, 'GET', '/api/me/recovery-code', { as: alice })).body
+
+    const signOut = await api(url, 'DELETE', '/api/session', { as: alice })
+    expect(signOut.status).toBe(200)
+    const cookie = signOut.headers.get('set-cookie')!
+    expect(cookie).toMatch(/^collab_tex_key=;/)
+    expect(cookie).toContain('Max-Age=0')
+
+    // The account is still there: its code signs back in.
+    const signIn = await api(url, 'POST', '/api/session', { body: { code } })
+    expect(signIn.body.account.id).toBe(alice.account.id)
+  })
+
   it('stores only a hash of each key', async () => {
     const alice = await signUp(url, 'Alice')
     const key = alice.cookie.split('=')[1]

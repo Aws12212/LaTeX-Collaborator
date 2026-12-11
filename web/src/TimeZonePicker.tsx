@@ -40,7 +40,7 @@ export function TimeZonePicker({ value, onChange, disabled }: TimeZonePickerProp
       <input
         id={searchId}
         type="search"
-        className="name tz-search"
+        className="input tz-search"
         placeholder="e.g. Canada, Paris, Tokyo"
         value={query}
         disabled={disabled}

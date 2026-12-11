@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs'
 import path from 'node:path'
 import { startServer } from './app.ts'
+import { mailerFromEnvironment } from './mailer.ts'
 
 const root = path.resolve(import.meta.dirname, '..', '..')
 const webDist = path.join(root, 'web', 'dist')
@@ -15,6 +16,10 @@ const server = await startServer({
   staticDir: existsSync(webDist) ? webDist : undefined,
   // Set on Fly.io (fly.toml), where a proxy reports each visitor's address.
   trustProxy: process.env.TRUST_PROXY === 'fly',
+  // The site's address for links in emails; fly.toml sets the live one.
+  publicUrl: process.env.PUBLIC_URL ?? 'http://localhost:5173',
+  // Sends real email when RESEND_API_KEY is set; otherwise prints it here.
+  mailer: mailerFromEnvironment(),
 }).catch((err: NodeJS.ErrnoException) => {
   if (err.code !== 'EADDRINUSE') throw err
   console.error(

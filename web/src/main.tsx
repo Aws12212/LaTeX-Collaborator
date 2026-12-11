@@ -2,6 +2,7 @@ import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { browserTimeZone, createDocument, ensureAccount } from './account'
 import { App } from './App'
+import { ResetPage, VerifyPage } from './EmailLinkPage'
 import { legacyName } from './identity'
 import './styles.css'
 
@@ -10,7 +11,22 @@ const DOC_PATH = /^\/d\/([A-Za-z0-9_-]{1,64})$/
 
 const root = document.getElementById('root')!
 
+/** The pages opened by links in emails; true if this is one of them. */
+function startEmailLinkPage(): boolean {
+  const page = location.pathname === '/verify' ? 'verify' : location.pathname === '/reset' ? 'reset' : null
+  const token = new URLSearchParams(location.search).get('token')
+  if (!page || !token) return false
+  // Take the token out of the address bar, so it is not kept in history or
+  // shared by accident.
+  history.replaceState(null, '', location.pathname)
+  createRoot(root).render(
+    <StrictMode>{page === 'verify' ? <VerifyPage token={token} /> : <ResetPage token={token} />}</StrictMode>,
+  )
+  return true
+}
+
 async function start() {
+  if (startEmailLinkPage()) return
   const account = await ensureAccount(legacyName())
   const match = DOC_PATH.exec(location.pathname)
   if (!match) {

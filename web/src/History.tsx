@@ -9,6 +9,8 @@ import {
   type Version,
   type VersionList,
 } from './account'
+import { Changes } from './Changes'
+import { Icon } from './Icon'
 import type { Session } from './session'
 
 interface HistoryProps {
@@ -32,6 +34,11 @@ function formatTime(ms: number): string {
   return new Date(ms).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
 }
 
+/** A version's name for people: “Draft sent” or Sat, 5 Dec. */
+function describeVersion(version: Pick<Version, 'kind' | 'day' | 'name'>): string {
+  return version.kind === 'daily' ? formatDay(version.day!) : `“${version.name}”`
+}
+
 /** The checkpoint a new save would push out, or null if there is room. */
 function wouldRemove(list: VersionList): Version | 'all-pinned' | null {
   const checkpoints = list.versions.filter((v) => v.kind === 'checkpoint')
@@ -48,6 +55,8 @@ export function History({ docId, session, onClose }: HistoryProps) {
   const [notice, setNotice] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [name, setName] = useState('')
+  /** The version whose changes are being shown, if any. */
+  const [viewing, setViewing] = useState<Version | null>(null)
 
   useEffect(() => {
     dialogRef.current?.showModal()
@@ -123,26 +132,37 @@ export function History({ docId, session, onClose }: HistoryProps) {
   const daily = list?.versions.filter((v) => v.kind === 'daily') ?? []
 
   return (
-    <dialog ref={dialogRef} className="people history" onClose={onClose} aria-labelledby="history-title">
-      <div className="people-head">
-        <h2 id="history-title">Version history</h2>
-        <button className="button" onClick={() => dialogRef.current?.close()}>
-          Close
+    <dialog ref={dialogRef} className="dialog dialog-wide" onClose={onClose} aria-labelledby="history-title">
+      <div className="dialog-head">
+        {viewing ? (
+          <div className="dialog-title-row">
+            <button className="button button-icon button-ghost" aria-label="Back to all versions" onClick={() => setViewing(null)}>
+              ←
+            </button>
+            <h2 id="history-title">Changes in {describeVersion(viewing)}</h2>
+          </div>
+        ) : (
+          <h2 id="history-title">Version history</h2>
+        )}
+        <button className="button button-icon button-ghost" aria-label="Close" onClick={() => dialogRef.current?.close()}>
+          <Icon name="close" />
         </button>
       </div>
 
       {error && (
-        <p className="people-error" role="alert">
+        <p className="alert alert-error" role="alert">
           {error}
         </p>
       )}
       {notice && !error && (
-        <p className="history-notice" role="status">
+        <p className="alert alert-ok" role="status">
           {notice}
         </p>
       )}
 
-      {unavailable ? (
+      {viewing ? (
+        <Changes docId={docId} version={viewing} describe={describeVersion} />
+      ) : unavailable ? (
         <p className="muted">
           This document was made before documents had owners, so it has no version history. Create a
           new document to have it.
@@ -151,11 +171,11 @@ export function History({ docId, session, onClose }: HistoryProps) {
         <p className="muted">Loading…</p>
       ) : (
         <>
-          <section>
+          <section className="dialog-section">
             <h3>Save this version</h3>
-            <form className="signin-row" onSubmit={onSave}>
+            <form className="input-row" onSubmit={onSave}>
               <input
-                className="name"
+                className="input"
                 aria-label="Name for this version"
                 placeholder="e.g. Draft sent for review"
                 value={name}
@@ -168,7 +188,7 @@ export function History({ docId, session, onClose }: HistoryProps) {
             </form>
           </section>
 
-          <section>
+          <section className="dialog-section">
             <h3>
               Saved versions{' '}
               <span className="muted">
@@ -178,10 +198,10 @@ export function History({ docId, session, onClose }: HistoryProps) {
             {checkpoints.length === 0 ? (
               <p className="muted">None yet. Save one before a big change.</p>
             ) : (
-              <ul className="people-list">
+              <ul className="list">
                 {checkpoints.map((version) => (
                   <li key={version.id}>
-                    <span>
+                    <span className="list-main">
                       {version.pinned && (
                         <span className="tag" title="Never removed automatically">
                           pinned
@@ -194,6 +214,9 @@ export function History({ docId, session, onClose }: HistoryProps) {
                       </span>
                     </span>
                     <span className="history-actions">
+                      <button className="link" onClick={() => setViewing(version)}>
+                        Changes
+                      </button>
                       <button className="link" disabled={busy} onClick={() => onRestore(version)}>
                         Restore
                       </button>
@@ -226,7 +249,7 @@ export function History({ docId, session, onClose }: HistoryProps) {
             )}
           </section>
 
-          <section>
+          <section className="dialog-section">
             <h3>Daily saves</h3>
             <p className="muted">
               The last work of each of the last {list.limits.daily} days with edits, saved automatically.
@@ -234,16 +257,21 @@ export function History({ docId, session, onClose }: HistoryProps) {
             {daily.length === 0 ? (
               <p className="muted">None yet. Today’s appears once the document is edited.</p>
             ) : (
-              <ul className="people-list">
+              <ul className="list">
                 {daily.map((version) => (
                   <li key={version.id}>
-                    <span>
+                    <span className="list-main">
                       {formatDay(version.day!)}
                       <span className="history-meta">last saved {formatTime(version.savedAt)}</span>
                     </span>
-                    <button className="link" disabled={busy} onClick={() => onRestore(version)}>
-                      Restore
-                    </button>
+                    <span className="history-actions">
+                      <button className="link" onClick={() => setViewing(version)}>
+                        Changes
+                      </button>
+                      <button className="link" disabled={busy} onClick={() => onRestore(version)}>
+                        Restore
+                      </button>
+                    </span>
                   </li>
                 ))}
               </ul>

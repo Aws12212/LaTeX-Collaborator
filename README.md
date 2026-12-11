@@ -65,6 +65,22 @@ browser ── GET /api/docs/:doc/pdf ──────▶ latest PDF (kept in 
   document's time zone. Restoring is an edit going forward, not a rewind: the
   current files are changed to the old contents, which syncs to everyone, and
   the text from just before is saved first so a restore can be undone.
+- **Who changed what.** Every character in a Yjs text has an ID (which
+  replica made it, and a counter). As edits arrive, `server/src/room.ts`
+  records which account's connection inserted or deleted each range of IDs,
+  and `server/src/attribution.ts` stores those ranges in SQLite. For any saved
+  version, `server/src/changes.ts` compares it with the version before it,
+  character by character using those IDs, and credits each addition and
+  removal to a person. History shows the totals per person and each file's
+  changes in that person's colour.
+- **Accounts.** Everyone starts as a guest, identified by a random key in an
+  HttpOnly cookie (only its SHA-256 hash is stored). A guest can add an email
+  and password to keep the account and log in on other devices; each login is
+  a separate session that can be signed out on its own. Passwords are hashed
+  with scrypt. Login gives the same answer for an unknown email and a wrong
+  password, and is rate-limited per address and per email. Confirmation and
+  reset links are single-use tokens (stored hashed) and are built from the
+  configured `PUBLIC_URL`, never from the request's Host header.
 - **Time zones.** Picked by typing a city or country. Countries come from the
   IANA time zone database's `zone.tab` (public domain), turned into
   `web/src/timeZoneCountries.ts` by `scripts/generate-time-zones.mjs`.
@@ -128,9 +144,20 @@ Then, to deploy (and after every change):
 fly deploy
 ```
 
+**Email.** Without settings, account emails are printed to the server log
+(`fly logs`). To send them for real, make an account at
+[Resend](https://resend.com), then:
+
+```bash
+fly secrets set RESEND_API_KEY=<your key> MAIL_FROM="collab-tex <you@your-domain>"
+```
+
+Until you verify a domain with Resend, it only delivers to your own address.
+
 ## Not done yet
 
-- **Accounts and permissions.** Anyone with a document's link can edit it.
+- **Permissions.** Anyone with a document's link can edit it; owners control
+  only the document's settings and history.
 - **File management.** Files can be added and deleted but not renamed or
   moved, and figures cannot be previewed on their own.
 - **Extra fonts.** The image leaves out `texlive-fonts-extra` to stay small,

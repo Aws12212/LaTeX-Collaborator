@@ -54,6 +54,45 @@ const MIGRATIONS: string[] = [
   -- (NULL), and NULLs never clash in a UNIQUE index, so they are unaffected.
   CREATE UNIQUE INDEX versions_one_per_day ON versions (document_id, day);
   `,
+
+  // 3: email and password accounts, sessions, and who edited what
+  `
+  ALTER TABLE accounts ADD COLUMN password_hash TEXT;      -- scrypt, see passwords.ts
+  ALTER TABLE accounts ADD COLUMN email_verified_at INTEGER;
+
+  -- One row per signed-in browser of an email account, so signing out on one
+  -- device does not sign out the others. Like accounts.key_hash, only a hash
+  -- of each session's key is stored.
+  CREATE TABLE sessions (
+    key_hash    TEXT PRIMARY KEY,
+    account_id  TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    created_at  INTEGER NOT NULL
+  );
+
+  -- Links sent by email: confirming an address, and resetting a password.
+  CREATE TABLE email_tokens (
+    token_hash  TEXT PRIMARY KEY,
+    account_id  TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    purpose     TEXT NOT NULL CHECK (purpose IN ('verify', 'reset')),
+    email       TEXT NOT NULL,
+    expires_at  INTEGER NOT NULL,
+    used_at     INTEGER
+  );
+
+  -- Who made each edit. Every character in a Yjs document has an ID: the
+  -- client that typed it and a counter (clock). A row says "these
+  -- characters were inserted (or deleted) by this account".
+  CREATE TABLE edits (
+    document_id TEXT NOT NULL,
+    kind        TEXT NOT NULL CHECK (kind IN ('insert', 'delete')),
+    client      INTEGER NOT NULL,
+    clock       INTEGER NOT NULL,
+    length      INTEGER NOT NULL,
+    account_id  TEXT REFERENCES accounts(id),
+    at          INTEGER NOT NULL
+  );
+  CREATE INDEX edits_by_document ON edits (document_id, kind, client, clock);
+  `,
 ]
 
 export type Database = DatabaseSync

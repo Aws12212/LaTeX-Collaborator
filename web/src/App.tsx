@@ -1,16 +1,17 @@
 import { useCallback, useEffect, useState } from 'react'
 import { MAIN_FILE } from '../../shared/project.ts'
 import { type Account, renameAccount } from './account'
+import { AccountMenu } from './AccountMenu'
 import { useAutoCompile } from './autoCompile'
 import { type CompileStatus, useCompileStatus } from './compileStatus'
 import { useDocInfo } from './docInfo'
 import { Editor, type Jump } from './Editor'
 import { Files } from './Files'
 import { History } from './History'
+import { Icon } from './Icon'
 import { loadColor } from './identity'
 import { People } from './People'
 import { Preview } from './Preview'
-import { Switch } from './Switch'
 import {
   type ConnectionState,
   openSession,
@@ -18,6 +19,7 @@ import {
   type ProjectFile,
   type Session,
 } from './session'
+import { Switch } from './Switch'
 
 function useSession(docId: string): Session | null {
   const [session, setSession] = useState<Session | null>(null)
@@ -70,10 +72,27 @@ function useFiles(session: Session | null): ProjectFile[] {
   return files
 }
 
+/** The document's name: the \title{...} in main.tex, kept up to date as people type. */
+function useDocTitle(session: Session | null, files: ProjectFile[]): string {
+  const [title, setTitle] = useState('')
+  const main = files.length > 0 ? (session?.getText(MAIN_FILE) ?? null) : null
+  useEffect(() => {
+    if (!main) return
+    const read = () => {
+      const match = /\\title(?:\[[^\]]*\])?\{([^{}\n]*)\}/.exec(main.toString())
+      setTitle(match ? match[1].replace(/\\\\|~/g, ' ').trim() : '')
+    }
+    read()
+    main.observe(read)
+    return () => main.unobserve(read)
+  }, [main])
+  return title
+}
+
 const CONNECTION_LABEL: Record<ConnectionState, string> = {
   connecting: 'Connecting…',
   connected: 'Connected',
-  disconnected: 'Offline — edits will sync when you reconnect',
+  disconnected: 'Offline: your edits will sync when you reconnect',
 }
 
 function compileLabel(status: CompileStatus): string {
@@ -107,28 +126,53 @@ function useAccountName(initial: Account) {
     return () => window.clearTimeout(timer)
   }, [name, account.displayName])
 
-  return { account, name, setName, resetName: () => setName(account.displayName) }
+  return { account, setAccount, name, setName, resetName: () => setName(account.displayName) }
+}
+
+/** Other people here, as overlapping initials; at most four, then "+N". */
+function Collaborators({ peers }: { peers: Peer[] }) {
+  const others = peers.filter((peer) => !peer.isSelf)
+  if (others.length === 0) return null
+  const shown = others.slice(0, 4)
+  return (
+    <ul className="avatar-stack" aria-label={`${others.length} other ${others.length === 1 ? 'person' : 'people'} here`}>
+      {shown.map((peer) => (
+        <li key={peer.clientId} className="avatar" style={{ backgroundColor: peer.color }} title={peer.name}>
+          {peer.name.trim().charAt(0).toUpperCase() || '?'}
+        </li>
+      ))}
+      {others.length > shown.length && (
+        <li className="avatar avatar-more" title={others.slice(4).map((peer) => peer.name).join(', ')}>
+          +{others.length - shown.length}
+        </li>
+      )}
+    </ul>
+  )
 }
 
 export function App({ docId, initialAccount }: { docId: string; initialAccount: Account }) {
-  const { account, name, setName, resetName } = useAccountName(initialAccount)
+  const { account, setAccount, name, setName, resetName } = useAccountName(initialAccount)
   const [color] = useState(loadColor)
   const session = useSession(docId)
   const connection = useConnection(session)
   const peers = usePeers(session)
   const files = useFiles(session)
+  const title = useDocTitle(session, files)
   const compile = useCompileStatus(docId, connection === 'connected')
   const autoCompile = useAutoCompile(compile)
   const { info, refresh: refreshInfo } = useDocInfo(docId, session, connection === 'connected')
   const [activePath, setActivePath] = useState(MAIN_FILE)
   const [jump, setJump] = useState<Jump | null>(null)
-  const [copied, setCopied] = useState(false)
-  const [showPeople, setShowPeople] = useState(false)
+  const [showShare, setShowShare] = useState(false)
   const [showHistory, setShowHistory] = useState(false)
 
   useEffect(() => {
     session?.setUser({ accountId: account.id, name: name.trim() || account.displayName, color })
   }, [session, account, name, color])
+
+  useEffect(() => {
+    document.title = title ? `${title} · collab-tex` : 'collab-tex'
+  }, [title])
 
   // If someone deletes the file you have open, fall back to main.tex.
   useEffect(() => {
@@ -147,131 +191,146 @@ export function App({ docId, initialAccount }: { docId: string; initialAccount: 
     [session],
   )
 
-  async function copyLink() {
-    try {
-      await navigator.clipboard.writeText(location.href)
-      setCopied(true)
-      window.setTimeout(() => setCopied(false), 1500)
-    } catch {
-      window.prompt('Copy this link to share the document:', location.href)
-    }
-  }
-
   // `files` is in scope so this re-reads when a file is created or replaced.
   const activeText = files.length > 0 ? (session?.getText(activePath) ?? null) : null
+  const pdfFileName = `${(title || 'document').replace(/[^\p{L}\p{N} _-]+/gu, '').trim() || 'document'}.pdf`
 
   return (
     <div className="app">
       <header className="topbar">
-        <div className="brand">
-          <span className="brand-name">collab-tex</span>
-          <span className={`dot dot-${connection}`} title={CONNECTION_LABEL[connection]} />
-          <span className="muted connection-label">{CONNECTION_LABEL[connection]}</span>
+        <div className="topbar-left">
+          <a className="brand" href="/" title="Start a new document">
+            <span className="logo-mark" aria-hidden="true">
+              ct
+            </span>
+            <span className="brand-name">collab-tex</span>
+          </a>
+          <span className="topbar-divider" aria-hidden="true" />
+          <h1 className="doc-title" title={title || 'Untitled document'}>
+            {title || 'Untitled document'}
+          </h1>
+          <span className={`connection connection-${connection}`} title={CONNECTION_LABEL[connection]}>
+            <span className="dot" aria-hidden="true" />
+            <span className="connection-label">{CONNECTION_LABEL[connection]}</span>
+          </span>
         </div>
 
         <div className="topbar-right">
-          <Switch
-            label="Auto-compile"
-            title="Off: your preview stays put until you update it. Others are not affected."
-            checked={autoCompile.enabled}
-            onChange={autoCompile.setEnabled}
-          />
-          {autoCompile.enabled ? (
-            <>
-              <span className={`pill pill-${compile.status.state}`}>{compileLabel(compile.status)}</span>
-              <button
-                className="button"
-                disabled={compile.status.state === 'unavailable' || compile.status.state === 'compiling'}
-                onClick={() => void fetch(`/api/docs/${docId}/compile`, { method: 'POST' })}
-              >
-                Recompile
-              </button>
-            </>
-          ) : (
-            <>
-              <span className="pill">
-                {autoCompile.waiting
-                  ? 'Compiling…'
-                  : autoCompile.updateAvailable
-                    ? 'Newer version ready'
-                    : 'Preview up to date'}
-              </span>
-              <button
-                className={autoCompile.updateAvailable ? 'button button-primary' : 'button'}
-                disabled={!autoCompile.updateAvailable || autoCompile.waiting}
-                onClick={autoCompile.updateNow}
-              >
-                Update preview
-              </button>
-            </>
-          )}
-
-          <ul className="peers" aria-label="People in this document">
-            {peers.map((peer) => (
-              <li
-                key={peer.clientId}
-                className="avatar"
-                style={{ backgroundColor: peer.color }}
-                title={peer.isSelf ? `${peer.name} (you)` : peer.name}
-              >
-                {peer.name.trim().charAt(0).toUpperCase() || '?'}
-              </li>
-            ))}
-          </ul>
-
-          <input
-            className="name"
-            aria-label="Your name"
-            value={name}
-            maxLength={32}
-            onChange={(event) => setName(event.target.value)}
-            onBlur={() => {
+          <Collaborators peers={peers} />
+          <button
+            className="button button-ghost"
+            disabled={!session}
+            onClick={() => setShowHistory(true)}
+            aria-label="Version history"
+            title="Version history"
+          >
+            <Icon name="history" /> <span className="label-wide">History</span>
+          </button>
+          <button className="button button-primary" onClick={() => setShowShare(true)}>
+            <Icon name="share" /> Share
+          </button>
+          <AccountMenu
+            account={account}
+            name={name}
+            onNameChange={setName}
+            onNameBlur={() => {
               if (!name.trim()) resetName()
             }}
+            color={color}
+            onAccountChange={setAccount}
           />
-          <button className="button" disabled={!session} onClick={() => setShowHistory(true)}>
-            History
-          </button>
-          <button className="button" onClick={() => setShowPeople(true)}>
-            {info?.youAreOwner ? 'People · owner' : 'People'}
-          </button>
-          <button className="button button-primary" onClick={() => void copyLink()}>
-            {copied ? 'Link copied' : 'Copy link'}
-          </button>
         </div>
       </header>
 
       <main className="panes">
         <section className="pane pane-files">
-          {session && (
-            <Files session={session} files={files} activePath={activePath} onOpen={setActivePath} />
-          )}
+          {session && <Files session={session} files={files} activePath={activePath} onOpen={setActivePath} />}
         </section>
-        <section className="pane" aria-label={`Source of ${activePath}`}>
-          {session && activeText ? (
-            <Editor session={session} path={activePath} text={activeText} jump={jump} />
-          ) : (
-            <p className="pane-empty">Loading…</p>
-          )}
+
+        <section className="pane pane-editor" aria-label={`Source of ${activePath}`}>
+          <div className="pane-header">
+            <span className="pane-title pane-title-file">
+              <Icon name="file" size={14} />
+              {activePath}
+            </span>
+            {activePath === MAIN_FILE && <span className="tag">compiled</span>}
+          </div>
+          <div className="pane-body">
+            {session && activeText ? (
+              <Editor session={session} path={activePath} text={activeText} jump={jump} />
+            ) : (
+              <p className="pane-empty">Loading…</p>
+            )}
+          </div>
         </section>
+
         <section className="pane pane-preview" aria-label="Preview">
-          <Preview docId={docId} compile={autoCompile.shown} onJump={onJump} />
+          <div className="pane-header">
+            <span className="pane-title label-wide">Preview</span>
+            {autoCompile.enabled ? (
+              <span className={`status status-${compile.status.state}`}>{compileLabel(compile.status)}</span>
+            ) : (
+              <span className={`status ${autoCompile.updateAvailable ? 'status-pending' : ''}`}>
+                {autoCompile.waiting ? 'Compiling…' : autoCompile.updateAvailable ? 'Newer version ready' : 'Up to date'}
+              </span>
+            )}
+            <div className="toolbar toolbar-end">
+              <Switch
+                label="Auto-compile"
+                title="Off: your preview stays put until you update it. Other people are not affected."
+                checked={autoCompile.enabled}
+                onChange={autoCompile.setEnabled}
+              />
+              {autoCompile.enabled ? (
+                <button
+                  className="button button-small"
+                  disabled={compile.status.state === 'unavailable' || compile.status.state === 'compiling'}
+                  onClick={() => void fetch(`/api/docs/${docId}/compile`, { method: 'POST' })}
+                  aria-label="Recompile"
+                  title="Recompile now"
+                >
+                  <Icon name="refresh" size={14} /> <span className="label-wide">Recompile</span>
+                </button>
+              ) : (
+                <button
+                  className={`button button-small ${autoCompile.updateAvailable ? 'button-primary' : ''}`}
+                  disabled={!autoCompile.updateAvailable || autoCompile.waiting}
+                  onClick={autoCompile.updateNow}
+                  aria-label="Update preview"
+                  title="Show the newest version"
+                >
+                  <Icon name="refresh" size={14} /> <span className="label-wide">Update</span>
+                </button>
+              )}
+              <a
+                className={`button button-small button-icon ${autoCompile.shown.pdfVersion ? '' : 'is-disabled'}`}
+                href={autoCompile.shown.pdfVersion ? `/api/docs/${docId}/pdf?v=${autoCompile.shown.pdfVersion}` : undefined}
+                download={pdfFileName}
+                aria-label="Download PDF"
+                aria-disabled={!autoCompile.shown.pdfVersion}
+                title="Download PDF"
+              >
+                <Icon name="download" size={14} />
+              </a>
+            </div>
+          </div>
+          <div className="pane-body">
+            <Preview docId={docId} compile={autoCompile.shown} onJump={onJump} />
+          </div>
         </section>
       </main>
 
-      {showPeople && (
+      {showShare && (
         <People
           docId={docId}
           account={account}
           info={info}
           peers={peers}
           onChanged={refreshInfo}
-          onClose={() => setShowPeople(false)}
+          onClose={() => setShowShare(false)}
         />
       )}
-      {showHistory && session && (
-        <History docId={docId} session={session} onClose={() => setShowHistory(false)} />
-      )}
+      {showHistory && session && <History docId={docId} session={session} onClose={() => setShowHistory(false)} />}
     </div>
   )
 }

@@ -1,13 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
-import {
-  type Account,
-  changeTimeZone,
-  type DocInfo,
-  fetchRecoveryCode,
-  makeOwner,
-  removeOwner,
-  signInWithCode,
-} from './account'
+import { type Account, changeTimeZone, type DocInfo, makeOwner, removeOwner } from './account'
+import { Icon } from './Icon'
 import type { Peer } from './session'
 import { TimeZonePicker } from './TimeZonePicker'
 
@@ -21,13 +14,12 @@ interface PeopleProps {
   onClose: () => void
 }
 
-/** The People dialog: owners, who is here, document settings and your account. */
+/** The Share dialog: the link, owners, who is here, and document settings. */
 export function People({ docId, account, info, peers, onChanged, onClose }: PeopleProps) {
   const dialogRef = useRef<HTMLDialogElement>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
-  const [recoveryCode, setRecoveryCode] = useState<string | null>(null)
-  const [codeInput, setCodeInput] = useState('')
+  const [copied, setCopied] = useState(false)
 
   useEffect(() => {
     dialogRef.current?.showModal()
@@ -53,47 +45,55 @@ export function People({ docId, account, info, peers, onChanged, onClose }: Peop
     }
   }
 
-  async function signIn() {
-    setBusy(true)
-    setError(null)
+  async function copyLink() {
     try {
-      await signInWithCode(codeInput)
-      location.reload() // start again as the other account
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
-      setBusy(false)
+      await navigator.clipboard.writeText(location.href)
+      setCopied(true)
+      window.setTimeout(() => setCopied(false), 1500)
+    } catch {
+      window.prompt('Copy this link to share the document:', location.href)
     }
   }
 
   return (
-    <dialog ref={dialogRef} className="people" onClose={onClose} aria-labelledby="people-title">
-      <div className="people-head">
-        <h2 id="people-title">People and settings</h2>
-        <button className="button" onClick={() => dialogRef.current?.close()}>
-          Close
+    <dialog ref={dialogRef} className="dialog" onClose={onClose} aria-labelledby="share-title">
+      <div className="dialog-head">
+        <h2 id="share-title">Share</h2>
+        <button className="button button-icon button-ghost" aria-label="Close" onClick={() => dialogRef.current?.close()}>
+          <Icon name="close" />
         </button>
       </div>
 
+      <section className="dialog-section">
+        <p className="hint">Anyone with this link can open and edit the document.</p>
+        <div className="input-row">
+          <input className="input" readOnly value={location.href} aria-label="Document link" onFocus={(e) => e.target.select()} />
+          <button className="button button-primary" onClick={() => void copyLink()}>
+            <Icon name={copied ? 'check' : 'copy'} /> {copied ? 'Copied' : 'Copy link'}
+          </button>
+        </div>
+      </section>
+
       {error && (
-        <p className="people-error" role="alert">
+        <p className="alert alert-error" role="alert">
           {error}
         </p>
       )}
 
       {info && !info.hasOwners ? (
-        <p className="muted">
-          This document was made before documents had owners, so everyone with the link can do
-          everything. Create a new document to have owners.
+        <p className="hint">
+          This document was made before documents had owners, so everyone with the link can do everything.
+          Create a new document to have owners.
         </p>
       ) : (
         <>
-          <section>
+          <section className="dialog-section">
             <h3>Owners</h3>
-            <p className="muted">Owners can change settings and choose other owners.</p>
-            <ul className="people-list">
+            <p className="hint">Owners can change settings, manage saved versions and choose other owners.</p>
+            <ul className="list">
               {info?.owners.map((owner) => (
                 <li key={owner.id}>
-                  <span>
+                  <span className="list-main">
                     {owner.displayName}
                     {owner.id === account.id && <span className="muted"> (you)</span>}
                     <span className="tag" title="Account ID">
@@ -119,12 +119,12 @@ export function People({ docId, account, info, peers, onChanged, onClose }: Peop
             </ul>
           </section>
 
-          <section>
+          <section className="dialog-section">
             <h3>Here now</h3>
-            <ul className="people-list">
+            <ul className="list">
               {present.map((peer) => (
                 <li key={peer.clientId}>
-                  <span>
+                  <span className="list-main">
                     <span className="dot" style={{ backgroundColor: peer.color }} />
                     {peer.name}
                     {peer.isSelf && <span className="muted"> (you)</span>}
@@ -146,9 +146,9 @@ export function People({ docId, account, info, peers, onChanged, onClose }: Peop
             </ul>
           </section>
 
-          <section>
+          <section className="dialog-section">
             <h3>Time zone</h3>
-            <p className="muted">Version history uses it to decide where one day ends.</p>
+            <p className="hint">Version history uses it to decide where one day ends.</p>
             {canManage ? (
               <TimeZonePicker
                 value={info?.timeZone ?? 'UTC'}
@@ -161,51 +161,6 @@ export function People({ docId, account, info, peers, onChanged, onClose }: Peop
           </section>
         </>
       )}
-
-      <section>
-        <h3>Your account</h3>
-        <p className="muted">
-          Your account lives in this browser. To use it on another device, or after clearing your
-          browser, keep your recovery code somewhere safe. Anyone with it can act as you.
-        </p>
-        {recoveryCode ? (
-          <p className="code">{recoveryCode}</p>
-        ) : (
-          <button
-            className="button"
-            disabled={busy}
-            onClick={() =>
-              void fetchRecoveryCode()
-                .then(setRecoveryCode)
-                .catch((err) => setError(String(err)))
-            }
-          >
-            Show my recovery code
-          </button>
-        )}
-        <form
-          className="signin"
-          onSubmit={(event) => {
-            event.preventDefault()
-            if (codeInput.trim()) void signIn()
-          }}
-        >
-          <label htmlFor="recovery-input">Use a recovery code from another device</label>
-          <div className="signin-row">
-            <input
-              id="recovery-input"
-              className="name"
-              value={codeInput}
-              onChange={(event) => setCodeInput(event.target.value)}
-              autoComplete="off"
-              spellCheck={false}
-            />
-            <button className="button" disabled={busy || !codeInput.trim()}>
-              Sign in
-            </button>
-          </div>
-        </form>
-      </section>
     </dialog>
   )
 }

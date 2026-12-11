@@ -2,6 +2,7 @@
 // them from memory once the last collaborator leaves.
 import type { WebSocket } from 'ws'
 import { MAIN_FILE } from '../../shared/project.ts'
+import type { EditRange } from './attribution.ts'
 import { Room } from './room.ts'
 import type { DocStore } from './store.ts'
 import { STARTER_DOCUMENT } from './template.ts'
@@ -16,6 +17,8 @@ export interface RoomManagerOptions {
   onEvict?: (id: string) => void
   /** Called after a room's state has been written to disk. */
   onSaved?: (id: string, state: Uint8Array) => void
+  /** Called with who added or removed which characters, after each change. */
+  onEdits?: (id: string, edits: EditRange[]) => void
 }
 
 export class RoomManager {
@@ -31,8 +34,11 @@ export class RoomManager {
     this.saveDebounceMs = options.saveDebounceMs ?? 500
   }
 
-  /** Attaches a socket to the room for `id`, loading the room if needed. */
-  async join(id: string, ws: WebSocket): Promise<void> {
+  /**
+   * Attaches a socket to the room for `id`, loading the room if needed.
+   * `accountId` is who the socket belongs to, so their edits are attributed.
+   */
+  async join(id: string, ws: WebSocket, accountId: string | null = null): Promise<void> {
     // The client starts talking the moment the socket opens, but loading the
     // room from disk takes a little while. Hold incoming frames until the room
     // is listening; otherwise the client's opening sync message is dropped and
@@ -48,7 +54,7 @@ export class RoomManager {
           if (room.size === 0) void this.evict(room)
           return
         }
-        room.connect(ws)
+        room.connect(ws, accountId)
         this.options.onJoin?.(room)
         return
       }
@@ -119,6 +125,8 @@ export class RoomManager {
       this.options.onChange?.(room)
     })
     room.onEmpty(() => void this.evict(room))
+    const onEdits = this.options.onEdits
+    if (onEdits) room.onEdits((edits) => onEdits(room.id, edits))
     return room
   }
 

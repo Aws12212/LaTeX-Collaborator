@@ -12,6 +12,7 @@ import type { RawData, WebSocket } from 'ws'
 import * as awarenessProtocol from 'y-protocols/awareness'
 import * as syncProtocol from 'y-protocols/sync'
 import * as Y from 'yjs'
+import type { EditRange } from './attribution.ts'
 import {
   ASSETS_KEY,
   type AssetInfo,
@@ -62,6 +63,18 @@ function replaceText(text: Y.Text, wanted: string): void {
   if (endWanted > start) text.insert(start, wanted.slice(start, endWanted))
 }
 
+/**
+ * The origin of a change the server makes itself on someone's behalf, such
+ * as a restore, so it is attributed to them.
+ */
+export class OnBehalfOf {
+  readonly accountId: string
+
+  constructor(accountId: string) {
+    this.accountId = accountId
+  }
+}
+
 export class Room {
   readonly id: string
   readonly doc: Y.Doc
@@ -72,8 +85,11 @@ export class Room {
   // Each socket maps to the awareness client ids it introduced, so we can
   // remove that user's cursor when the socket drops.
   private readonly conns = new Map<WebSocket, Set<number>>()
+  // Which account each socket belongs to (null if it had no valid cookie).
+  private readonly accounts = new Map<WebSocket, string | null>()
   private readonly changeListeners = new Set<() => void>()
   private readonly emptyListeners = new Set<() => void>()
+  private readonly editListeners = new Set<(edits: EditRange[]) => void>()
 
   constructor(id: string, savedState?: Uint8Array | null) {
     this.id = id
@@ -90,6 +106,27 @@ export class Room {
       // The sender already has this update, so skip it.
       this.broadcast(encoding.toUint8Array(encoder), origin)
       for (const listener of this.changeListeners) listener()
+    })
+
+    // After every change, work out who made it and which characters it added
+    // or removed, for the version history's "What changed" view.
+    this.doc.on('afterTransaction', (tr: Y.Transaction) => {
+      if (this.editListeners.size === 0) return
+      const accountId =
+        tr.origin instanceof OnBehalfOf ? tr.origin.accountId : (this.accounts.get(tr.origin as WebSocket) ?? null)
+      if (!accountId) return // nobody we know: the server itself, or no account
+
+      const edits: EditRange[] = []
+      // Characters added: each client's clock moved on by the number it added.
+      for (const [client, after] of tr.afterState) {
+        const before = tr.beforeState.get(client) ?? 0
+        if (after > before) edits.push({ kind: 'insert', client, clock: before, length: after - before, accountId })
+      }
+      // Characters removed: the transaction's delete set lists their IDs.
+      for (const [client, deletions] of tr.deleteSet.clients) {
+        for (const { clock, len } of deletions) edits.push({ kind: 'delete', client, clock, length: len, accountId })
+      }
+      if (edits.length > 0) for (const listener of this.editListeners) listener(edits)
     })
 
     this.awareness.on('update', ({ added, updated, removed }: AwarenessChange, origin: unknown) => {
@@ -157,12 +194,13 @@ export class Room {
    * files are changed to the old contents, and that change syncs to everyone
    * like any other edit. Uploaded figures are not part of it.
    */
-  restoreTextFiles(savedState: Uint8Array): void {
+  restoreTextFiles(savedState: Uint8Array, accountId?: string): void {
     const old = new Y.Doc()
     try {
       Y.applyUpdate(old, savedState)
       const oldFiles = old.getMap<unknown>(FILES_KEY)
       const live = this.doc.getMap<unknown>(FILES_KEY)
+      const origin = accountId ? new OnBehalfOf(accountId) : null
       this.doc.transact(() => {
         for (const path of [...live.keys()]) {
           if (!(oldFiles.get(path) instanceof Y.Text)) live.delete(path)
@@ -173,7 +211,7 @@ export class Room {
           if (current instanceof Y.Text) replaceText(current, value.toString())
           else live.set(path, new Y.Text(value.toString()))
         })
-      })
+      }, origin)
     } finally {
       old.destroy()
     }
@@ -210,9 +248,16 @@ export class Room {
     this.emptyListeners.add(listener)
   }
 
-  connect(ws: WebSocket): void {
+  /** Calls `listener` with the characters each change added or removed, and by whom. */
+  onEdits(listener: (edits: EditRange[]) => void): void {
+    this.editListeners.add(listener)
+  }
+
+  /** `accountId`: who the socket belongs to, for attributing their edits. */
+  connect(ws: WebSocket, accountId: string | null = null): void {
     if (this.closed) throw new Error(`room ${this.id} is closed`)
     this.conns.set(ws, new Set())
+    this.accounts.set(ws, accountId)
 
     ws.on('message', (data) => {
       try {
@@ -251,6 +296,7 @@ export class Room {
     for (const ws of [...this.conns.keys()]) this.disconnect(ws)
     this.changeListeners.clear()
     this.emptyListeners.clear()
+    this.editListeners.clear()
     this.awareness.destroy()
     this.doc.destroy()
   }
@@ -311,6 +357,7 @@ export class Room {
     const controlled = this.conns.get(ws)
     if (!controlled) return // already disconnected
     this.conns.delete(ws)
+    this.accounts.delete(ws)
     if (!this.closed) {
       awarenessProtocol.removeAwarenessStates(this.awareness, [...controlled], null)
     }

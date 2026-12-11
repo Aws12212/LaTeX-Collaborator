@@ -10,8 +10,15 @@
 //   POST /api/accounts               create a guest account (sets the key cookie)
 //   GET  /api/me                     the signed-in account
 //   PATCH /api/me                    change your display name
-//   GET  /api/me/recovery-code       your secret key, to sign in elsewhere
-//   POST /api/session                sign in with a recovery code
+//   GET  /api/me/recovery-code       your sign-in code (secret key), to sign in elsewhere
+//   POST /api/session                sign in with a sign-in code
+//   DELETE /api/session              sign out of this browser
+//   POST /api/account/register       add an email and password to your account
+//   POST /api/account/login          log in with email and password
+//   POST /api/account/verify         confirm an email (link from an email)
+//   POST /api/account/resend-verification
+//   POST /api/account/forgot-password  email a password reset link
+//   POST /api/account/reset-password   set a new password (link from an email)
 //
 //   POST /api/docs                   create a document you own
 //   GET  /api/docs/:docId            its owners and settings
@@ -39,8 +46,10 @@ import {
   MAX_ASSET_BYTES,
   normalizePath,
 } from '../../shared/project.ts'
-import { type Account, AccountStore, normalizeDisplayName } from './accounts.ts'
+import { type Account, AccountStore, normalizeDisplayName, normalizeEmail } from './accounts.ts'
 import { AssetLimitError, AssetStore } from './assets.ts'
+import { AttributionStore } from './attribution.ts'
+import { diffVersions } from './changes.ts'
 import { Compiler, type CompilerOptions } from './compiler.ts'
 import { openDatabase } from './db.ts'
 import { DEFAULT_TIME_ZONE, DocumentStore, isValidTimeZone } from './documents.ts'
@@ -56,6 +65,8 @@ import {
   serializeCookie,
 } from './http.ts'
 import { DailySaver } from './history.ts'
+import { LogMailer, type Mailer } from './mailer.ts'
+import { hashPassword, passwordProblem, verifyAgainstNothing, verifyPassword } from './passwords.ts'
 import { detectLatex, type LatexEngine, type ProjectSnapshot } from './latex.ts'
 import {
   handleAddOwner,
@@ -92,6 +103,15 @@ export interface ServerOptions {
   trustProxy?: boolean
   /** How many accounts one network address may create per hour. */
   accountsPerHour?: number
+  /** Sends account emails; defaults to printing them to the log. */
+  mailer?: Mailer
+  /**
+   * The site's address, for links in emails, e.g. https://collab-tex.fly.dev.
+   * Configured, never taken from the request: the Host header is chosen by
+   * whoever sends the request, so a reset link built from it could point to
+   * an attacker's site.
+   */
+  publicUrl?: string
   /** At most one daily-save write per document per this many ms. */
   dailySaveIntervalMs?: number
 }
@@ -113,6 +133,7 @@ const SETTINGS_ROUTE = new RegExp(`^/api/docs/(${DOC_ID})/settings$`)
 const VERSIONS_ROUTE = new RegExp(`^/api/docs/(${DOC_ID})/versions$`)
 const VERSION_ROUTE = new RegExp(`^/api/docs/(${DOC_ID})/versions/(\\d{1,15})$`)
 const RESTORE_ROUTE = new RegExp(`^/api/docs/(${DOC_ID})/versions/(\\d{1,15})/restore$`)
+const CHANGES_ROUTE = new RegExp(`^/api/docs/(${DOC_ID})/versions/(\\d{1,15})/changes$`)
 const MAX_CHECKPOINT_NAME = 60
 const MAX_MESSAGE_BYTES = 4 * 1024 * 1024
 
@@ -163,15 +184,29 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
   const trustProxy = options.trustProxy ?? false
   const accountLimiter = new RateLimiter(options.accountsPerHour ?? 30, HOUR)
   const signInLimiter = new RateLimiter(30, HOUR)
+  // Password guessing: limited per network address and, separately, per email
+  // (so guesses spread over many addresses still hit a limit).
+  const loginLimiter = new RateLimiter(20, 15 * 60 * 1000)
+  const loginPerEmailLimiter = new RateLimiter(10, 15 * 60 * 1000)
+  const mailLimiter = new RateLimiter(10, HOUR)
+  const mailer = options.mailer ?? new LogMailer()
+  const publicUrl = (options.publicUrl ?? 'http://localhost:5173').replace(/\/+$/, '')
   const documentLimiter = new RateLimiter(120, HOUR)
   const dailySaver = new DailySaver(db, documents, options.dailySaveIntervalMs)
+  const attribution = new AttributionStore(db)
   const rooms: RoomManager = new RoomManager(new DocStore(options.dataDir), {
     saveDebounceMs: options.saveDebounceMs,
     onChange: (room) => compiler.request(room.id, snapshot(room.id)),
     // Compile straight away for the first person in; a no-op if the PDF is current.
     onJoin: (room) => compiler.request(room.id, snapshot(room.id), 0),
-    onSaved: (id, state) => dailySaver.record(id, state),
+    onEdits: (id, edits) => attribution.record(id, edits),
+    onSaved: (id, state) => {
+      // Who-did-what is written whenever the document is, so they match.
+      attribution.flush(id)
+      dailySaver.record(id, state)
+    },
     onEvict: (id) => {
+      attribution.flush(id)
       dailySaver.flush(id) // the last work before everyone left
       compiler.forget(id)
     },
@@ -350,8 +385,142 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
     const body = (await readJson(req)) as { code?: unknown }
     const code = typeof body?.code === 'string' ? body.code.trim() : ''
     const account = accounts.authenticate(code)
-    if (!account) throw new HttpError(401, 'That recovery code is not valid')
+    if (!account) throw new HttpError(401, 'That sign-in code is not valid')
     sendJson(res, 200, { account }, keyCookie(req, code))
+  }
+
+  // Signing out only makes this browser forget the key: the account still
+  // exists, and its sign-in code still works on any device.
+  function handleSignOut(req: IncomingMessage, res: ServerResponse): void {
+    // An email login is a session: end it, so its key stops working.
+    accounts.deleteSession(cookieKey(req))
+    const expired = serializeCookie(KEY_COOKIE, '', { maxAgeSeconds: 0, secure: isHttps(req) })
+    sendJson(res, 200, { signedOut: true }, { 'Set-Cookie': expired })
+  }
+
+  // --- Email and password ------------------------------------------------------
+
+  const DAY = 24 * HOUR
+
+  async function sendVerification(accountId: string, email: string): Promise<void> {
+    const token = accounts.createEmailToken(accountId, 'verify', email, 2 * DAY)
+    await mailer.send({
+      to: email,
+      subject: 'Confirm your email for collab-tex',
+      text:
+        `Confirm that this is your email address by opening this link:\n\n${publicUrl}/verify?token=${token}\n\n` +
+        'The link works for 2 days. If you did not sign up for collab-tex, you can ignore this email.',
+    })
+  }
+
+  /** Sends an email without letting a mail problem fail the request. */
+  async function trySend(send: () => Promise<void>): Promise<boolean> {
+    try {
+      await send()
+      return true
+    } catch (err) {
+      console.error('[mail] could not send:', err)
+      return false
+    }
+  }
+
+  // A guest adds an email and password, keeping their account and documents.
+  async function handleRegister(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const caller = requireCaller(req)
+    if (caller.hasEmail) throw new HttpError(409, 'This account already has an email')
+    const body = (await readJson(req)) as { email?: unknown; password?: unknown }
+    const email = normalizeEmail(body?.email)
+    if (!email) throw new HttpError(400, 'Enter a valid email address')
+    const problem = passwordProblem(body?.password)
+    if (problem) throw new HttpError(400, problem)
+    if (accounts.findByEmail(email)) {
+      throw new HttpError(409, 'An account with this email already exists. Log in instead.')
+    }
+    const hash = await hashPassword(body.password as string)
+    if (!accounts.setEmailAndPassword(caller.id, email, hash)) {
+      throw new HttpError(409, 'An account with this email already exists. Log in instead.')
+    }
+    const emailSent = await trySend(() => sendVerification(caller.id, email))
+    sendJson(res, 200, { account: accounts.get(caller.id), emailSent })
+  }
+
+  async function handleLogin(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    rateLimit(loginLimiter, req)
+    const body = (await readJson(req)) as { email?: unknown; password?: unknown }
+    const email = normalizeEmail(body?.email)
+    const password = typeof body?.password === 'string' ? body.password : ''
+    if (!email || !password) throw new HttpError(400, 'Enter your email and password')
+    if (!loginPerEmailLimiter.allow(`email:${email}`)) {
+      throw new HttpError(429, 'Too many attempts for this email; try again in a few minutes')
+    }
+
+    const found = accounts.findByEmail(email)
+    const correct = found?.passwordHash
+      ? await verifyPassword(password, found.passwordHash)
+      : await verifyAgainstNothing(password)
+    // The same answer whether the email is unknown or the password wrong, so
+    // nobody can use this form to find out who has an account.
+    if (!found || !correct) throw new HttpError(401, 'Wrong email or password')
+
+    const key = accounts.createSession(found.account.id)
+    sendJson(res, 200, { account: found.account }, keyCookie(req, key))
+  }
+
+  async function handleVerify(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const body = (await readJson(req)) as { token?: unknown }
+    const token = accounts.consumeEmailToken(body?.token, 'verify')
+    if (!token || !accounts.markEmailVerified(token.accountId, token.email)) {
+      throw new HttpError(400, 'This link has expired or was already used')
+    }
+    sendJson(res, 200, { verified: true })
+  }
+
+  async function handleResendVerification(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const caller = requireCaller(req)
+    if (!caller.email || caller.emailVerified) throw new HttpError(400, 'There is no email waiting to be confirmed')
+    rateLimit(mailLimiter, req)
+    if (!(await trySend(() => sendVerification(caller.id, caller.email!)))) {
+      throw new HttpError(502, 'The email could not be sent; try again later')
+    }
+    sendJson(res, 200, { sent: true })
+  }
+
+  async function handleForgotPassword(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    rateLimit(mailLimiter, req)
+    const body = (await readJson(req)) as { email?: unknown }
+    const email = normalizeEmail(body?.email)
+    if (!email) throw new HttpError(400, 'Enter a valid email address')
+    const found = accounts.findByEmail(email)
+    if (found) {
+      const token = accounts.createEmailToken(found.account.id, 'reset', email, HOUR)
+      await trySend(() =>
+        mailer.send({
+          to: email,
+          subject: 'Reset your collab-tex password',
+          text:
+            `To choose a new password, open this link:\n\n${publicUrl}/reset?token=${token}\n\n` +
+            'The link works for 1 hour. If you did not ask for this, you can ignore this email.',
+        }),
+      )
+    }
+    // Always the same answer, so this form cannot reveal who has an account.
+    sendJson(res, 200, { sent: true })
+  }
+
+  async function handleResetPassword(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const body = (await readJson(req)) as { token?: unknown; password?: unknown }
+    const problem = passwordProblem(body?.password)
+    if (problem) throw new HttpError(400, problem)
+    const token = accounts.consumeEmailToken(body?.token, 'reset')
+    if (!token) throw new HttpError(400, 'This link has expired or was already used')
+
+    accounts.setPassword(token.accountId, await hashPassword(body.password as string))
+    // Opening the link proved they read that inbox.
+    accounts.markEmailVerified(token.accountId, token.email)
+    // Whoever knew the old password is signed out everywhere; this browser is signed in.
+    accounts.deleteAllSessions(token.accountId)
+    const key = accounts.createSession(token.accountId)
+    sendJson(res, 200, { account: accounts.get(token.accountId) }, keyCookie(req, key))
   }
 
   // --- Documents with owners -------------------------------------------------
@@ -437,8 +606,33 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
     sendJson(res, 201, result)
   }
 
-  async function handleRestore(id: string, versionId: number, req: IncomingMessage, res: ServerResponse): Promise<void> {
+  async function handleChanges(id: string, versionId: number, req: IncomingMessage, res: ServerResponse): Promise<void> {
     requireHistory(id, req)
+    const versions = listVersions(db, id) // newest first
+    const index = versions.findIndex((v) => v.id === versionId)
+    const state = getVersionState(db, id, versionId)
+    if (index < 0 || !state) throw new HttpError(404, 'There is no such version')
+
+    // Compared with the previous version of the same kind: a checkpoint with
+    // the checkpoint before it, a day with the day before. (Today's daily save
+    // keeps moving as people work, so it would make a shifting comparison for
+    // a checkpoint.) The oldest of its kind is compared with nothing.
+    const kind = versions[index].kind
+    const base = versions.slice(index + 1).find((v) => v.kind === kind) ?? null
+    const baseState = base ? getVersionState(db, id, base.id) : null
+    const changes = diffVersions(baseState, state, attribution.authorsOf(id))
+
+    const nameOf = (accountId: string | null) =>
+      accountId === null ? null : (accounts.get(accountId)?.displayName ?? 'Deleted account')
+    sendJson(res, 200, {
+      base: base && { id: base.id, kind: base.kind, day: base.day, name: base.name, savedAt: base.savedAt },
+      authors: [...changes.byAuthor].map(([accountId, totals]) => ({ id: accountId, name: nameOf(accountId), ...totals })),
+      files: changes.files,
+    })
+  }
+
+  async function handleRestore(id: string, versionId: number, req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const caller = requireHistory(id, req)
     const version = listVersions(db, id).find((v) => v.id === versionId)
     const state = getVersionState(db, id, versionId)
     if (!version || !state) throw new HttpError(404, 'There is no such version')
@@ -450,7 +644,7 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
       if (backup === 'all-pinned') {
         throw new HttpError(409, 'Every saved version is pinned, so the current text cannot be kept; unpin one first')
       }
-      room.restoreTextFiles(state)
+      room.restoreTextFiles(state, caller.id) // the restore counts as their edit
       room.signalInfoChanged()
     })
     sendJson(res, 200, { restored: versionId })
@@ -512,6 +706,15 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
     if (pathname === '/api/me' && req.method === 'PATCH') return handleRename(req, res)
     if (pathname === '/api/me/recovery-code' && req.method === 'GET') return handleRecoveryCode(req, res)
     if (pathname === '/api/session' && req.method === 'POST') return handleSignIn(req, res)
+    if (pathname === '/api/session' && req.method === 'DELETE') return handleSignOut(req, res)
+    if (req.method === 'POST') {
+      if (pathname === '/api/account/register') return handleRegister(req, res)
+      if (pathname === '/api/account/login') return handleLogin(req, res)
+      if (pathname === '/api/account/verify') return handleVerify(req, res)
+      if (pathname === '/api/account/resend-verification') return handleResendVerification(req, res)
+      if (pathname === '/api/account/forgot-password') return handleForgotPassword(req, res)
+      if (pathname === '/api/account/reset-password') return handleResetPassword(req, res)
+    }
     if (pathname === '/api/docs' && req.method === 'POST') return handleCreateDocument(req, res)
 
     const doc = DOC_ROUTE.exec(pathname)
@@ -538,6 +741,10 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
     if (version && req.method === 'DELETE') return handleDeleteVersion(version[1], Number(version[2]), req, res)
     const restore = RESTORE_ROUTE.exec(pathname)
     if (restore && req.method === 'POST') return handleRestore(restore[1], Number(restore[2]), req, res)
+    const changesMatch = CHANGES_ROUTE.exec(pathname)
+    if (changesMatch && req.method === 'GET') {
+      return handleChanges(changesMatch[1], Number(changesMatch[2]), req, res)
+    }
 
     if (doc || owners || owner || settings || versions || version || restore) {
       sendJson(res, 405, { error: 'Method not allowed' })
@@ -591,8 +798,11 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
       socket.destroy()
       return
     }
+    // The browser sends its cookie with the WebSocket request too, so we know
+    // whose edits arrive on this connection.
+    const accountId = callerOf(req)?.id ?? null
     wss.handleUpgrade(req, socket, head, (ws) => {
-      rooms.join(match[1], ws).catch((err) => {
+      rooms.join(match[1], ws, accountId).catch((err) => {
         console.error(`[ws] could not join ${match[1]}:`, err)
         ws.close(1011, 'could not open document')
       })
@@ -611,6 +821,7 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
       for (const res of eventStreams) res.end()
       for (const ws of wss.clients) ws.terminate()
       await rooms.close()
+      attribution.flushAll()
       dailySaver.flushAll()
       compiler.close()
       db.close()

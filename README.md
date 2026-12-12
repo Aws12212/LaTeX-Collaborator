@@ -86,6 +86,15 @@ browser ── GET /api/docs/:doc/pdf ──────▶ latest PDF (kept in 
   password, and is rate-limited per address and per email. Confirmation and
   reset links are single-use tokens (stored hashed) and are built from the
   configured `PUBLIC_URL`, never from the request's Host header.
+- **Finding mistakes before compiling.** `shared/latexCheck.ts` reads the
+  source the way TeX does (comments, commands, braces, environments, maths)
+  and reports unclosed braces and maths, mismatched `\begin`/`\end`, `_` or
+  `&` outside maths and tables, references to labels, citations or files that
+  don't exist (with "did you mean" fixes), and typing slips. Prose words are
+  spell-checked against an English Hunspell dictionary in a Web Worker, so
+  typing never waits. Problems are underlined in the editor, with one-click
+  fixes, and listed under it. Compile errors from pdflatex are explained in
+  plain English (`shared/latexErrors.ts`).
 - **Removing people.** Anyone with the link can open a document, unless an
   owner removes them or locks it (`server/src/members.ts`). A removed account
   is disconnected at once (a WebSocket close code tells the browser why, so

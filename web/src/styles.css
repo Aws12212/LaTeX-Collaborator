@@ -1302,3 +1302,115 @@ h3 {
 .member-removed .list-main {
   color: var(--muted);
 }
+
+/* ---------- Problems (under the editor) ---------- */
+
+.problems {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  max-height: 40%;
+  border-top: 1px solid var(--border);
+  background: var(--surface-muted);
+  font-size: 13px;
+}
+.problems-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 4px 10px 4px 6px;
+}
+.problems-bar .switch {
+  margin-left: auto;
+}
+.problems-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px;
+  border: none;
+  border-radius: var(--radius);
+  background: none;
+  color: var(--ink-2);
+  font: inherit;
+  cursor: pointer;
+}
+.problems-toggle:hover:not(:disabled) {
+  background: var(--hover);
+}
+.problems-toggle:disabled {
+  cursor: default;
+  color: var(--muted);
+}
+.problems-open .problems-toggle svg {
+  transform: rotate(180deg);
+}
+.problems-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--ok);
+}
+.problems-error .problems-dot,
+.problems-dot.problems-error {
+  background: var(--danger);
+}
+.problems-warning .problems-dot,
+.problems-dot.problems-warning {
+  background: #f79009;
+}
+.problems-dot.problems-info {
+  background: #98a2b3;
+}
+.problems-list {
+  margin: 0;
+  padding: 0 0 6px;
+  overflow-y: auto;
+  list-style: none;
+}
+.problems-item {
+  display: grid;
+  grid-template-columns: 8px minmax(64px, max-content) minmax(0, 1fr);
+  align-items: baseline;
+  gap: 10px;
+  width: 100%;
+  padding: 5px 14px;
+  border: none;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.problems-item:hover {
+  background: var(--hover);
+}
+.problems-where {
+  color: var(--accent);
+  font: 12px var(--mono);
+  white-space: nowrap;
+}
+.problems-message {
+  overflow-wrap: anywhere;
+}
+.problems-hint {
+  display: block;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+/* ---------- Compile errors, explained ---------- */
+
+.error-text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.error-hint {
+  color: var(--ink-2);
+}
+.error-original {
+  color: var(--muted);
+  font: 11.5px var(--mono);
+}

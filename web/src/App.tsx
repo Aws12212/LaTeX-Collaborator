@@ -13,6 +13,8 @@ import { loadColor } from './identity'
 import { Logo } from './Logo'
 import { NoAccessPage } from './NoAccessPage'
 import { People } from './People'
+import { useProblems, useSpellingSetting } from './problems'
+import { ProblemsPanel } from './ProblemsPanel'
 import { Preview } from './Preview'
 import {
   type AccessLost,
@@ -169,6 +171,10 @@ export function App({ docId, initialAccount }: { docId: string; initialAccount: 
   const [showShare, setShowShare] = useState(false)
   const [showHistory, setShowHistory] = useState(false)
   const [accessLost, setAccessLost] = useState<AccessLost | null>(null)
+  const [spelling, setSpelling] = useSpellingSetting()
+  // Bumped when a word is added to your dictionary, so the list rechecks.
+  const [dictionaryVersion, setDictionaryVersion] = useState(0)
+  const problems = useProblems(session, spelling, dictionaryVersion)
 
   // An owner removed you (or locked you out) while you had it open.
   useEffect(() => session?.onAccessLost(setAccessLost), [session])
@@ -264,11 +270,19 @@ export function App({ docId, initialAccount }: { docId: string; initialAccount: 
           </div>
           <div className="pane-body">
             {session && activeText ? (
-              <Editor session={session} path={activePath} text={activeText} jump={jump} />
+              <Editor
+                session={session}
+                path={activePath}
+                text={activeText}
+                jump={jump}
+                spelling={spelling}
+                onWordAdded={() => setDictionaryVersion((v) => v + 1)}
+              />
             ) : (
               <p className="pane-empty">Loading…</p>
             )}
           </div>
+          <ProblemsPanel problems={problems} onJump={onJump} spelling={spelling} onSpellingChange={setSpelling} />
         </section>
 
         <section className="pane pane-preview" aria-label="Preview">

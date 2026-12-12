@@ -1,3 +1,4 @@
+import { explainLatexError } from '../../shared/latexErrors.ts'
 import { useEffect, useRef, useState } from 'react'
 import { MAIN_FILE } from '../../shared/project.ts'
 import type { CompileInfo } from './compileStatus'
@@ -7,6 +8,19 @@ interface PreviewProps {
   docId: string
   compile: CompileInfo
   onJump: (file: string, line: number) => void
+}
+
+/** A compile error, explained in plain words when we recognise it. */
+function ErrorText({ message }: { message: string }) {
+  const explanation = explainLatexError(message)
+  if (!explanation) return <span>{message}</span>
+  return (
+    <span className="error-text">
+      <strong>{explanation.summary}</strong>
+      <span className="error-hint">{explanation.hint}</span>
+      <span className="error-original">LaTeX said: {message}</span>
+    </span>
+  )
 }
 
 export function Preview({ docId, compile, onJump }: PreviewProps) {
@@ -93,7 +107,7 @@ export function Preview({ docId, compile, onJump }: PreviewProps) {
                 ) : (
                   <span className="muted">General</span>
                 )}
-                <span>{error.message}</span>
+                <ErrorText message={error.message} />
               </li>
             ))}
           </ul>

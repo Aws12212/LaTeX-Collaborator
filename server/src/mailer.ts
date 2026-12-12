@@ -54,5 +54,5 @@ export class MemoryMailer implements Mailer {
 export function mailerFromEnvironment(): Mailer {
   const apiKey = process.env.RESEND_API_KEY
   if (!apiKey) return new LogMailer()
-  return new ResendMailer(apiKey, process.env.MAIL_FROM ?? 'collab-tex <onboarding@resend.dev>')
+  return new ResendMailer(apiKey, process.env.MAIL_FROM ?? 'TeXjam <onboarding@resend.dev>')
 }

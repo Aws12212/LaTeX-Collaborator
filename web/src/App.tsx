@@ -177,7 +177,7 @@ export function App({ docId, initialAccount }: { docId: string; initialAccount: 
   }, [session, account, name, color])
 
   useEffect(() => {
-    document.title = title ? `${title} · collab-tex` : 'collab-tex'
+    document.title = title ? `${title} · TeXjam` : 'TeXjam'
   }, [title])
 
   // If someone deletes the file you have open, fall back to main.tex.
@@ -209,9 +209,9 @@ export function App({ docId, initialAccount }: { docId: string; initialAccount: 
         <div className="topbar-left">
           <a className="brand" href="/" title="Start a new document">
             <span className="logo-mark" aria-hidden="true">
-              ct
+              Tj
             </span>
-            <span className="brand-name">collab-tex</span>
+            <span className="brand-name">TeXjam</span>
           </a>
           <span className="topbar-divider" aria-hidden="true" />
           <h1 className="doc-title" title={title || 'Untitled document'}>

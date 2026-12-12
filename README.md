@@ -1,6 +1,7 @@
-# collab-tex
+# TeXjam
 
-A real-time collaborative LaTeX and Beamer editor. Open a link, share it, and
+A real-time collaborative LaTeX and Beamer editor (called collab-tex in
+the code). Open a link, share it, and
 everyone edits the same document with a live PDF preview.
 
 **Try it: [texjam.com](https://texjam.com)**
@@ -161,7 +162,7 @@ fly deploy
 [Resend](https://resend.com), then:
 
 ```bash
-fly secrets set RESEND_API_KEY=<your key> MAIL_FROM="collab-tex <you@your-domain>"
+fly secrets set RESEND_API_KEY=<your key> MAIL_FROM="TeXjam <you@your-domain>"
 ```
 
 Until you verify a domain with Resend, it only delivers to your own address.

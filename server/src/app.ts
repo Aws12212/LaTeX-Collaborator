@@ -113,7 +113,7 @@ export interface ServerOptions {
   /** Sends account emails; defaults to printing them to the log. */
   mailer?: Mailer
   /**
-   * The site's address, for links in emails, e.g. https://collab-tex.fly.dev.
+   * The site's address, for links in emails, e.g. https://texjam.com.
    * Configured, never taken from the request: the Host header is chosen by
    * whoever sends the request, so a reset link built from it could point to
    * an attacker's site.
@@ -417,10 +417,10 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
     const token = accounts.createEmailToken(accountId, 'verify', email, 2 * DAY)
     await mailer.send({
       to: email,
-      subject: 'Confirm your email for collab-tex',
+      subject: 'Confirm your email for TeXjam',
       text:
         `Confirm that this is your email address by opening this link:\n\n${publicUrl}/verify?token=${token}\n\n` +
-        'The link works for 2 days. If you did not sign up for collab-tex, you can ignore this email.',
+        'The link works for 2 days. If you did not sign up for TeXjam, you can ignore this email.',
     })
   }
 
@@ -507,7 +507,7 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
       await trySend(() =>
         mailer.send({
           to: email,
-          subject: 'Reset your collab-tex password',
+          subject: 'Reset your TeXjam password',
           text:
             `To choose a new password, open this link:\n\n${publicUrl}/reset?token=${token}\n\n` +
             'The link works for 1 hour. If you did not ask for this, you can ignore this email.',

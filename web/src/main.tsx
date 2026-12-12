@@ -55,6 +55,6 @@ async function start() {
 
 start().catch((err) => {
   console.error(err)
-  root.textContent = `collab-tex could not start: ${err instanceof Error ? err.message : String(err)}`
+  root.textContent = `TeXjam could not start: ${err instanceof Error ? err.message : String(err)}`
   root.className = 'startup-error'
 })

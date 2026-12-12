@@ -14,9 +14,9 @@ export function Card({ title, children }: { title: string; children: React.React
       <div className="standalone-card">
         <a className="brand" href="/">
           <span className="logo-mark" aria-hidden="true">
-            ct
+            Tj
           </span>
-          <span className="brand-name">collab-tex</span>
+          <span className="brand-name">TeXjam</span>
         </a>
         <h1 className="standalone-title">{title}</h1>
         {children}

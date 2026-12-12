@@ -1,5 +1,6 @@
 import { type FormEvent, useEffect, useState } from 'react'
 import { resetPassword, verifyEmail } from './account'
+import { Logo } from './Logo'
 
 // The pages that links in emails open: /verify?token=… and /reset?token=…,
 // and the centred card they (and the "no access" page) are drawn in.
@@ -13,9 +14,7 @@ export function Card({ title, children }: { title: string; children: React.React
     <main className="standalone">
       <div className="standalone-card">
         <a className="brand" href="/">
-          <span className="logo-mark" aria-hidden="true">
-            Tj
-          </span>
+          <Logo />
           <span className="brand-name">TeXjam</span>
         </a>
         <h1 className="standalone-title">{title}</h1>

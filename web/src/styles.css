@@ -349,15 +349,8 @@ h3 {
 }
 
 .logo-mark {
-  display: grid;
-  place-items: center;
-  width: 26px;
-  height: 26px;
-  border-radius: 7px;
-  background: var(--accent);
-  color: var(--accent-ink);
-  font: 700 12px/1 var(--mono);
-  letter-spacing: -0.04em;
+  display: block;
+  flex: none;
 }
 
 .brand-name {

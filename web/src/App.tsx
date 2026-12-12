@@ -10,6 +10,7 @@ import { Files } from './Files'
 import { History } from './History'
 import { Icon } from './Icon'
 import { loadColor } from './identity'
+import { Logo } from './Logo'
 import { NoAccessPage } from './NoAccessPage'
 import { People } from './People'
 import { Preview } from './Preview'
@@ -208,9 +209,7 @@ export function App({ docId, initialAccount }: { docId: string; initialAccount: 
       <header className="topbar">
         <div className="topbar-left">
           <a className="brand" href="/" title="Start a new document">
-            <span className="logo-mark" aria-hidden="true">
-              Tj
-            </span>
+            <Logo />
             <span className="brand-name">TeXjam</span>
           </a>
           <span className="topbar-divider" aria-hidden="true" />

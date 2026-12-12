@@ -1,6 +1,6 @@
 // The TeXjam logo: a page with two braces, one orange and one ink, as if
 // two people each wrote one half of the pair. The same drawing is in
-// web/public/favicon.svg for the browser tab; change both together.
+// web/src/favicon.svg for the browser tab; change both together.
 
 const BRACE =
   'M20.5 6C17 6 16 7.5 16 10.5V13.2C16 15 14.8 16 11.5 16C14.8 16 16 17 16 18.8V21.5C16 24.5 17 26 20.5 26'

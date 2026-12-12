@@ -3,6 +3,10 @@
 A real-time collaborative LaTeX and Beamer editor. Open a link, share it, and
 everyone edits the same document with a live PDF preview.
 
+**Try it: [texjam.com](https://texjam.com)**
+
+![Two people editing a Beamer talk: Robin's selection is highlighted in the editor, and the compiled slides are on the right](docs/screenshot.png)
+
 ## Run it
 
 Requires Node.js 24+ and a TeX distribution with `pdflatex` on the PATH

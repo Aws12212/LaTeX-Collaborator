@@ -15,7 +15,8 @@ kill_timeout = '30s'
   # Fly.io's proxy reports each visitor's real address; trust it for rate limits.
   TRUST_PROXY = 'fly'
   # Used for links in emails (confirming an address, resetting a password).
-  PUBLIC_URL = 'https://collab-tex.fly.dev'
+  # The site also answers at collab-tex.fly.dev and www.texjam.com.
+  PUBLIC_URL = 'https://texjam.com'
 
 [[mounts]]
   source = 'collab_tex_data'
